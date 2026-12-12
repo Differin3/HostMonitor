@@ -10,11 +10,11 @@ import time  # таймеры
 from threading import Thread
 from datetime import datetime  # время
 try:
-    from .runtime import _log, _get_verify, _request_once, _request_with_retry, apt_prefix
+    from .runtime import _log, _get_verify, _request_once, _request_with_retry, apt_prefix, apt_env
     from .auth import AgentAuth
     from .commands import command_is_allowed
 except ImportError:
-    from runtime import _log, _get_verify, _request_once, _request_with_retry, apt_prefix
+    from runtime import _log, _get_verify, _request_once, _request_with_retry, apt_prefix, apt_env
     try:
         from auth import AgentAuth
     except Exception:
@@ -432,7 +432,7 @@ class TransportMixin:
                         text=True,
                         timeout=timeout,
                         check=False,
-                        env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'),
+                        env=apt_env(DEBIAN_FRONTEND='noninteractive'),
                     )
                     batch_ok = result.returncode == 0
                     err_tail = (result.stderr or result.stdout or '')[-800:]

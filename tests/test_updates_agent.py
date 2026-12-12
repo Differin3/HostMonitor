@@ -103,8 +103,15 @@ APT_LIST_TWO = Proc(
            "openssl/1.1.1w-0+deb11u1 amd64 [upgradable from: 1.1.1n-0+deb11u5]\n",
 )
 
-DPKG_W = Proc(returncode=0, stdout="curl\t7.74.0-1.3+deb11u5\nbash\t5.1-2\n")
+# Тот же формат, но на русской локали (Home Assistant): заголовок и маркер
+# переведены, поэтому прежний парсер по подстроке 'upgradable' ничего не находил.
+APT_LIST_RU = (
+    "Вывод списка…\n"
+    "armbian-firmware/bookworm,bookworm 26.11.6 all [может быть обновлён с: 26.11.0-trunk]\n"
+    "curl/7.74.0-1.3+deb11u7 amd64 [может быть обновлён с: 7.74.0-1.3+deb11u5]\n"
+)
 
+DPKG_W = Proc(returncode=0, stdout="curl\t7.74.0-1.3+deb11u5\nbash\t5.1-2\n")
 POLICY = Proc(
     returncode=0,
     stdout="curl:\n"
@@ -293,12 +300,39 @@ def test_apt_prefix_root_has_no_sudo():
         os_mod.geteuid = real_euid
 
 
+def test_parses_localized_apt_list():
+    """На ноде с русской локалью `apt list` печатает свой маркер по-русски.
+
+    Регрессия с Home Assistant: вывод был «[может быть обновлён с: …]», парсер
+    требовал подстроку 'upgradable' и молча возвращал пустой список.
+    """
+    seen_env = {}
+
+    def fake(argv, **kwargs):
+        if base(argv)[:2] == ["apt-get", "update"]:
+            return Proc(returncode=0)
+        if base(argv)[:3] == ["apt", "list", "--upgradable"]:
+            seen_env.update(kwargs.get("env") or {})
+            return Proc(returncode=0, stdout=APT_LIST_RU)
+        if base(argv)[:2] == ["dpkg-query", "-W"]:
+            return Proc(returncode=0, stdout="curl\t7.74.0-1.3+deb11u5\n")
+        if base(argv)[:2] == ["apt-cache", "policy"]:
+            return Proc(returncode=0, stdout="")
+        raise AssertionError(f"неожиданный вызов {argv}")
+
+    updates = with_fake_run(fake, make_agent().check_updates)
+    eq([u["package"] for u in updates], ["armbian-firmware", "curl"], "локализованный вывод разобран")
+    eq(updates[1]["new_version"], "7.74.0-1.3+deb11u7", "версия из локализованной строки")
+    eq(seen_env.get("LC_ALL"), "C", "apt вызван с LC_ALL=C")
+
+
 def main() -> int:
     print("check_updates:")
     test_broken_repo_does_not_kill_check()
     test_current_version_from_dpkg()
     test_security_priority()
     test_no_updates_no_error()
+    test_parses_localized_apt_list()
     print("sudo для non-root агента:")
     test_apt_calls_use_sudo_for_nonroot()
     test_apt_prefix_root_has_no_sudo()

@@ -1,12 +1,17 @@
 # Самообновление агента и работа с git
 import os  # окружение
 import pathlib  # пути
+import re  # разбор вывода apt
 import subprocess  # внешние команды
 import time  # таймеры
 try:
-    from .runtime import _log, _get_verify, _request_with_retry, apt_prefix
+    from .runtime import _log, _get_verify, _request_with_retry, apt_prefix, apt_env
 except ImportError:
-    from runtime import _log, _get_verify, _request_with_retry, apt_prefix
+    from runtime import _log, _get_verify, _request_with_retry, apt_prefix, apt_env
+
+
+# Строка `apt list --upgradable`: package/version[,version] ...
+APT_LIST_LINE_RE = re.compile(r'^([A-Za-z0-9][A-Za-z0-9+._:@-]*)/(\S+)')
 
 
 class UpdaterMixin:
@@ -74,6 +79,7 @@ class UpdaterMixin:
                 text=True,
                 timeout=60,
                 check=False,
+                env=apt_env(),
             )
         except Exception as e:
             _log(f'apt-cache policy exception: {e}')
@@ -97,6 +103,10 @@ class UpdaterMixin:
         # перестал публиковать релиз), а `apt list --upgradable` по ним всё
         # равно перечисляет пакеты. Причина уходит в отчёт (check_error),
         # чтобы панель не показывала «0 обновлений» молча.
+        #
+        # apt запускаем с LC_ALL=C: иначе на ноде с русской локалью вывод
+        # локализован («[может быть обновлён с: …]»), и разбор списка молча
+        # давал 0 обновлений — ровно это было на Home Assistant.
         self.last_updates_error = ''
         updates = []
 
@@ -107,7 +117,8 @@ class UpdaterMixin:
                 capture_output=True,
                 text=True,
                 timeout=self.APT_UPDATE_TIMEOUT,
-                check=False
+                check=False,
+                env=apt_env(),
             )
             if update_result.returncode != 0:
                 self.last_updates_error = self._apt_error_line(update_result)
@@ -131,7 +142,8 @@ class UpdaterMixin:
                 capture_output=True,
                 text=True,
                 timeout=60,
-                check=False
+                check=False,
+                env=apt_env(),
             )
             if result.returncode != 0:
                 if not self.last_updates_error:
@@ -139,19 +151,24 @@ class UpdaterMixin:
                 _log(f"apt list failed: {(result.stderr or '')[:200]}")
                 return updates
 
-            # Формат строки: package/version,version [upgradable from: version]
-            for line in (result.stdout or '').strip().split('\n')[1:]:
+            # Формат строки: package/version[,version] [upgradable from: version].
+            # Локаль не важна: с LC_ALL=C всегда английский вариант, а маркер
+            # в квадратных скобках вообще не проверяем — `--upgradable` и так
+            # перечисляет только обновляемые пакеты. Раньше требовалась
+            # подстрока 'upgradable', и на русской локали («может быть
+            # обновлён с:») список молча выходил пустым.
+            for line in (result.stdout or '').splitlines():
                 line = line.strip()
-                if not line or 'Listing...' in line:
+                if not line or not line[0].isalnum():
                     continue
-                if '/' not in line or 'upgradable' not in line:
+                m = APT_LIST_LINE_RE.match(line)
+                if not m:
                     continue
-                pkg_info = line.split()[0]
-                if '/' not in pkg_info:
-                    continue
-                pkg_name, versions = pkg_info.split('/', 1)
-                new_version = versions.split(',', 1)[0] if ',' in versions else versions
-                parsed.append((pkg_name.strip(), new_version.strip()))
+                pkg_name = m.group(1).strip()
+                versions = m.group(2)
+                new_version = versions.split(',', 1)[0].strip()
+                if pkg_name and new_version:
+                    parsed.append((pkg_name, new_version))
         except subprocess.TimeoutExpired:
             if not self.last_updates_error:
                 self.last_updates_error = 'apt list --upgradable: таймаут 60 с'
@@ -203,7 +220,7 @@ class UpdaterMixin:
                 text=True,
                 timeout=300,  # 5 минут на установку
                 check=False,
-                env=dict(os.environ, DEBIAN_FRONTEND='noninteractive')
+                env=apt_env(DEBIAN_FRONTEND='noninteractive'),
             )
             
             _log(f"apt-get exit code: {result.returncode}")

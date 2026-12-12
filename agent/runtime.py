@@ -189,6 +189,20 @@ _LOG_LEVELS = {"debug": 10, "info": 20, "warning": 30, "warn": 30, "error": 40}
 _tls_warning_logged = False
 
 
+def apt_env(**extra) -> dict:
+    """Окружение для apt/dpkg с фиксированной локалью.
+
+    На ноде с русской локалью `apt list --upgradable` печатает локализованный
+    маркер («может быть обновлён с:»), и разбор списка молча давал 0
+    обновлений — так было на Home Assistant. LC_ALL=C делает вывод
+    предсказуемым и для парсера, и для текста ошибок в отчёте панели.
+    """
+    env = dict(os.environ)
+    env.update({'LC_ALL': 'C', 'LANG': 'C', 'LANGUAGE': 'C'})
+    env.update({str(k): str(v) for k, v in extra.items()})
+    return env
+
+
 def _log(msg: str, level: str = "info") -> None:
     # Структурная строка: [agent] <ISO-время> <LEVEL> <сообщение>.
     # flush=True — иначе journald получает логи пачками с задержкой.
