@@ -493,7 +493,11 @@ WorkingDirectory=${INSTALL_DIR}/agent
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${INSTALL_DIR}/.venv/bin"
 ExecStart=${VENV_PYTHON} ${AGENT_MAIN}
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# Сетевые caps нужны LLDP/UPnP; набор DAC/SETUID/CHOWN — чтобы работали apt и
+# dpkg через sudo -n (sudo не инициализирует audit-плагин без CAP_AUDIT_WRITE,
+# а apt не пишет в /var/lib/apt без DAC_OVERRIDE). Без них проверка обновлений
+# на ноде падала с «Отказано в доступе» — так было на Home Assistant.
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SETGID CAP_MKNOD CAP_SETFCAP CAP_KILL CAP_SYS_CHROOT CAP_AUDIT_WRITE
 NoNewPrivileges=false
 Restart=always
 RestartSec=10
