@@ -121,7 +121,11 @@ function jobs_handler(string $kind, array &$state, PDO $queue, int $jobId): stri
           $snapshot['label']
       );
 
-      if (!empty($snapshot['canceled'])) {
+      // Отмена должна срабатывать и для задач нод (агенты, пакеты). Раньше
+      // здесь проверялся snapshot['canceled'], который в
+      // jobs_node_ops_snapshot захардкожен в false, — «Отменить» в UI
+      // игнорировалось, и задача висела до дедлайна (до 30 минут).
+      if (jobs_cancel_requested($queue, $jobId)) {
           return 'canceled';
       }
 
