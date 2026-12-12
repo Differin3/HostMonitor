@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/jobs.php';
+require_once __DIR__ . '/../includes/updates_status.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -48,25 +49,38 @@ function updates_ensure_status_table(PDO $pdo): void
                 node_id INT NOT NULL PRIMARY KEY,
                 last_check DATETIME NULL,
                 last_error VARCHAR(500) NULL,
+                last_error_kind VARCHAR(16) NULL,
                 updates_count INT NOT NULL DEFAULT 0
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
         );
     } catch (Throwable $e) {
         // Нет прав на DDL — таблица должна прийти миграцией.
     }
+    // Колонка появилась позже: добавляем к уже существующей таблице.
+    try {
+        $pdo->exec("ALTER TABLE node_update_status ADD COLUMN last_error_kind VARCHAR(16) NULL");
+    } catch (Throwable $e) {
+        // уже есть
+    }
     $done = true;
 }
 
-function updates_save_status(PDO $pdo, int $nodeId, ?string $error, int $count): void
+/**
+ * @param string|null $kind 'ok'|'unsupported'|'error'; null — вычислить по тексту
+ */
+function updates_save_status(PDO $pdo, int $nodeId, ?string $error, int $count, ?string $kind = null): void
 {
     updates_ensure_status_table($pdo);
+    $text = trim((string)$error);
+    $resolvedKind = $text === '' ? null : ($kind ?? updates_classify_check_error($text));
     try {
         $pdo->prepare(
-            "INSERT INTO node_update_status (node_id, last_check, last_error, updates_count)
-             VALUES (?, NOW(), ?, ?)
+            "INSERT INTO node_update_status (node_id, last_check, last_error, last_error_kind, updates_count)
+             VALUES (?, NOW(), ?, ?, ?)
              ON DUPLICATE KEY UPDATE last_check = VALUES(last_check),
-                 last_error = VALUES(last_error), updates_count = VALUES(updates_count)"
-        )->execute([$nodeId, $error !== '' ? $error : null, $count]);
+                 last_error = VALUES(last_error), last_error_kind = VALUES(last_error_kind),
+                 updates_count = VALUES(updates_count)"
+        )->execute([$nodeId, $text !== '' ? $text : null, $resolvedKind, $count]);
     } catch (Throwable $e) {
         app_log_error("[updates] status save failed (node={$nodeId}): " . $e->getMessage());
     }
@@ -156,7 +170,7 @@ function updates_list_payload(PDO $pdo, $nodeId = null): array
     try {
         $statusStmt = $pdo->query(
             "SELECT s.node_id, COALESCE(n.name, CONCAT('нода ', s.node_id)) AS node_name,
-                    s.last_check, s.last_error, s.updates_count
+                    s.last_check, s.last_error, s.last_error_kind, s.updates_count
                FROM node_update_status s
                LEFT JOIN nodes n ON n.id = s.node_id"
         );
@@ -166,6 +180,9 @@ function updates_list_payload(PDO $pdo, $nodeId = null): array
                 'node_name' => (string)$row['node_name'],
                 'last_check' => $row['last_check'],
                 'last_error' => $row['last_error'],
+                'last_error_kind' => $row['last_error_kind'] !== null
+                    ? (string)$row['last_error_kind']
+                    : updates_classify_check_error((string)($row['last_error'] ?? '')),
                 'updates_count' => (int)$row['updates_count'],
             ];
         }

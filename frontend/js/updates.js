@@ -62,11 +62,24 @@ function renderUpdateWarnings(nodeStatus) {
         return;
     }
     const escHtml = typeof window.esc === 'function' ? window.esc : (v) => String(v ?? '');
-    box.innerHTML = rows.map((s) => `
+    const render = (s) => {
+        // 'unsupported' — нода, которой панель не управляет: агент без прав на
+        // apt (Home Assistant и т.п.) или apt там нет. Это не сбой проверки,
+        // поэтому пометка нейтральная, а технический текст — в подсказке.
+        if (s.last_error_kind === 'unsupported') {
+            return `
+        <div class="updates-note" title="${escHtml(s.last_error)}">
+            <i data-lucide="info"></i>
+            <span><strong>${escHtml(s.node_name)}</strong>: обновления через панель недоступны — агенту нужны права root на apt (или apt не установлен)</span>
+        </div>`;
+        }
+        return `
         <div class="updates-warning">
             <i data-lucide="alert-triangle"></i>
             <span><strong>${escHtml(s.node_name)}</strong>: проверка обновлений не удалась — ${escHtml(s.last_error)}</span>
-        </div>`).join('');
+        </div>`;
+    };
+    box.innerHTML = rows.map(render).join('');
     box.hidden = false;
     if (typeof lucide !== 'undefined') {
         lucide.createIcons();

@@ -21,9 +21,25 @@ render_layout_start('Обновления системы', 'updates');
 }
 .updates-warning i { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; }
 .updates-warning > span { min-width: 0; overflow-wrap: anywhere; }
+/* «Не поддерживается»: агент без прав на apt — это не тревога, а справка. */
+.updates-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border-color, #2a2a2a);
+    background: rgba(148, 163, 184, .08);
+    color: var(--text-secondary, #999);
+    font-size: 13px;
+    line-height: 1.4;
+}
+.updates-note i { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; }
+.updates-note > span { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 820px) {
     .updates-warnings { margin-top: 12px; }
-    .updates-warning { font-size: 12.5px; }
+    .updates-warning,
+    .updates-note { font-size: 12.5px; }
 }
 </style>
         <div class="stats-grid stats-grid-dash">
