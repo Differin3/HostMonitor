@@ -10,8 +10,13 @@ except ImportError:
     from runtime import _log, _get_verify, _request_with_retry, apt_prefix, apt_env
 
 
-# Строка `apt list --upgradable`: package/version[,version] ...
-APT_LIST_LINE_RE = re.compile(r'^([A-Za-z0-9][A-Za-z0-9+._:@-]*)/(\S+)')
+# Строка `apt list --upgradable`: package/suite[,suite] version arch [...].
+# После `/` идёт НЕ версия, а репозиторий/сюит (bookworm, oldstable-security) —
+# версия лежит вторым полем. Прежний разбор брал сюит как версию, и в UI
+# «Новая версия» показывала «oldstable-security».
+APT_LIST_LINE_RE = re.compile(
+    r'^([A-Za-z0-9][A-Za-z0-9+._:@-]*)/\S+\s+(\S+)\s+\S+'
+)
 
 
 class UpdaterMixin:
@@ -151,12 +156,10 @@ class UpdaterMixin:
                 _log(f"apt list failed: {(result.stderr or '')[:200]}")
                 return updates
 
-            # Формат строки: package/version[,version] [upgradable from: version].
-            # Локаль не важна: с LC_ALL=C всегда английский вариант, а маркер
-            # в квадратных скобках вообще не проверяем — `--upgradable` и так
-            # перечисляет только обновляемые пакеты. Раньше требовалась
-            # подстрока 'upgradable', и на русской локали («может быть
-            # обновлён с:») список молча выходил пустым.
+            # Формат строки: package/suite[,suite] version arch [upgradable from: old]. 
+            # Локаль не важна: с LC_ALL=C вывод всегда английский, а маркер в
+            # квадратных скобках не проверяем — `--upgradable` и так перечисляет
+            # только обновляемые пакеты.
             for line in (result.stdout or '').splitlines():
                 line = line.strip()
                 if not line or not line[0].isalnum():
@@ -165,8 +168,7 @@ class UpdaterMixin:
                 if not m:
                     continue
                 pkg_name = m.group(1).strip()
-                versions = m.group(2)
-                new_version = versions.split(',', 1)[0].strip()
+                new_version = m.group(2).strip().split(',', 1)[0]
                 if pkg_name and new_version:
                     parsed.append((pkg_name, new_version))
         except subprocess.TimeoutExpired:

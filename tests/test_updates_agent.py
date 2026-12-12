@@ -99,8 +99,8 @@ APT_UPDATE_BROKEN = Proc(
 APT_LIST_TWO = Proc(
     returncode=0,
     stdout="Listing...\n"
-           "curl/7.74.0-1.3+deb11u7 amd64 [upgradable from: 7.74.0-1.3+deb11u5]\n"
-           "openssl/1.1.1w-0+deb11u1 amd64 [upgradable from: 1.1.1n-0+deb11u5]\n",
+           "curl/bookworm 7.74.0-1.3+deb11u7 amd64 [upgradable from: 7.74.0-1.3+deb11u5]\n"
+           "openssl/oldstable-security 1.1.1w-0+deb11u1 amd64 [upgradable from: 1.1.1n-0+deb11u5]\n",
 )
 
 # Тот же формат, но на русской локали (Home Assistant): заголовок и маркер
@@ -108,7 +108,7 @@ APT_LIST_TWO = Proc(
 APT_LIST_RU = (
     "Вывод списка…\n"
     "armbian-firmware/bookworm,bookworm 26.11.6 all [может быть обновлён с: 26.11.0-trunk]\n"
-    "curl/7.74.0-1.3+deb11u7 amd64 [может быть обновлён с: 7.74.0-1.3+deb11u5]\n"
+    "curl/bookworm 7.74.0-1.3+deb11u7 amd64 [может быть обновлён с: 7.74.0-1.3+deb11u5]\n"
 )
 
 DPKG_W = Proc(returncode=0, stdout="curl\t7.74.0-1.3+deb11u5\nbash\t5.1-2\n")
