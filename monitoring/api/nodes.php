@@ -140,7 +140,10 @@ function handleGet($pdo) {
         if ($targetId) {
             // pending → running. Reclaim:
             // - offline (last_seen > 3м)
-            // - check-agent-* / check-updates зависли > 90с
+            // - check-agent-* зависли > 90с
+            // - check-updates зависли > 300с: проверка пакетов сама по себе
+            //   длинная (apt-get update до 90с + разбор списка), и возврат
+            //   команды через 90с заставлял агента выполнять её заново
             // - update-agent > 10м
             // Не трогаем last_seen/status здесь: presence только от heartbeat/metrics.
             // Иначе get-command «оживляет» offline-ноду без реального heartbeat.
@@ -162,8 +165,13 @@ function handleGet($pdo) {
                                    command_timestamp IS NOT NULL
                                    AND command_timestamp < DATE_SUB(NOW(), INTERVAL 90 SECOND)
                                    AND last_command IN (
-                                       'check-agent-update', 'check-agent-updates', 'check-updates'
+                                       'check-agent-update', 'check-agent-updates'
                                    )
+                               )
+                               OR (
+                                   command_timestamp IS NOT NULL
+                                   AND command_timestamp < DATE_SUB(NOW(), INTERVAL 300 SECOND)
+                                   AND last_command = 'check-updates'
                                )
                                OR (
                                    command_timestamp IS NOT NULL

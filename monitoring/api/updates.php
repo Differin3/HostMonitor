@@ -29,6 +29,51 @@ function updates_ensure_queued_column(PDO $pdo): void
 
 updates_ensure_queued_column($pdo);
 
+/**
+ * Статус последней проверки по ноде (время, причина сбоя, сколько нашлось).
+ *
+ * Раньше сбой `apt-get update` на ноде неотличим от «обновлений нет»: агент
+ * присылал пустой отчёт, панель стирала список и показывала 0. Теперь причина
+ * хранится здесь и выводится предупреждением на странице.
+ */
+function updates_ensure_status_table(PDO $pdo): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    try {
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS node_update_status (
+                node_id INT NOT NULL PRIMARY KEY,
+                last_check DATETIME NULL,
+                last_error VARCHAR(500) NULL,
+                updates_count INT NOT NULL DEFAULT 0
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        );
+    } catch (Throwable $e) {
+        // Нет прав на DDL — таблица должна прийти миграцией.
+    }
+    $done = true;
+}
+
+function updates_save_status(PDO $pdo, int $nodeId, ?string $error, int $count): void
+{
+    updates_ensure_status_table($pdo);
+    try {
+        $pdo->prepare(
+            "INSERT INTO node_update_status (node_id, last_check, last_error, updates_count)
+             VALUES (?, NOW(), ?, ?)
+             ON DUPLICATE KEY UPDATE last_check = VALUES(last_check),
+                 last_error = VALUES(last_error), updates_count = VALUES(updates_count)"
+        )->execute([$nodeId, $error !== '' ? $error : null, $count]);
+    } catch (Throwable $e) {
+        app_log_error("[updates] status save failed (node={$nodeId}): " . $e->getMessage());
+    }
+}
+
+updates_ensure_status_table($pdo);
+
 /** SQL-фрагмент статуса установки пакета */
 function updates_install_status_sql(): string
 {
@@ -106,12 +151,35 @@ function updates_list_payload(PDO $pdo, $nodeId = null): array
     $lastCheckStmt = $pdo->query("SELECT MAX(last_check) as last_check FROM node_updates");
     $lastCheckRow = $lastCheckStmt->fetch(PDO::FETCH_ASSOC);
 
+    // Статус проверки по нодам: UI показывает причину сбоя вместо «0 пакетов».
+    $nodeStatus = [];
+    try {
+        $statusStmt = $pdo->query(
+            "SELECT s.node_id, COALESCE(n.name, CONCAT('нода ', s.node_id)) AS node_name,
+                    s.last_check, s.last_error, s.updates_count
+               FROM node_update_status s
+               LEFT JOIN nodes n ON n.id = s.node_id"
+        );
+        foreach ($statusStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $nodeStatus[(string)$row['node_id']] = [
+                'node_id' => (int)$row['node_id'],
+                'node_name' => (string)$row['node_name'],
+                'last_check' => $row['last_check'],
+                'last_error' => $row['last_error'],
+                'updates_count' => (int)$row['updates_count'],
+            ];
+        }
+    } catch (Throwable $e) {
+        // Статуса ещё нет (старая база) — страница живёт без предупреждений.
+    }
+
     return [
         'success' => true,
         'updates' => $formattedUpdates,
         'total_updates' => count($formattedUpdates),
         'security_updates' => $securityUpdates,
         'last_check' => $lastCheckRow['last_check'] ?? date('Y-m-d H:i:s'),
+        'node_status' => $nodeStatus,
     ];
 }
 
@@ -284,9 +352,31 @@ try {
             $osInfo = $data['os_info'] ?? [];
             $nodeName = $data['node_name'] ?? $nodeInfo['name'];
             $nodeId = $nodeInfo['id'];
+            // Причина сбоя проверки на ноде (apt-get update упал и т.п.).
+            // Пустой список при такой ошибке НЕ означает «обновлений нет».
+            $checkError = trim((string)($data['check_error'] ?? ''));
+            if (mb_strlen($checkError) > 500) {
+                $checkError = mb_substr($checkError, 0, 500);
+            }
             
-            // Пустой отчёт = на ноде нет апдейтов: чистим список, но не трогаем install_queued
+            // Пустой отчёт = на ноде нет апдейтов: чистим список, но не трогаем install_queued.
+            // Исключение — проверка упала: тогда список трогать нельзя, он остаётся
+            // последним достоверным, а причина уходит в статус и предупреждение в UI.
             if (empty($updates)) {
+                if ($checkError !== '') {
+                    updates_save_status($pdo, (int)$nodeId, $checkError, 0);
+                    app_log(
+                        "[updates] check failed, list kept (node={$nodeName}): {$checkError}",
+                        'warning'
+                    );
+                    echo json_encode([
+                        'success' => true,
+                        'count' => 0,
+                        'check_error' => $checkError,
+                        'message' => "Check failed for node {$nodeName}, previous list kept"
+                    ]);
+                    exit;
+                }
                 try {
                     $clear = $pdo->prepare(
                         "DELETE FROM node_updates WHERE node_id = ? AND COALESCE(install_queued, 0) = 0"
@@ -296,6 +386,7 @@ try {
                 } catch (Throwable $e) {
                     app_log_error("[updates] empty-report clear failed (node={$nodeName}): " . $e->getMessage());
                 }
+                updates_save_status($pdo, (int)$nodeId, null, 0);
                 echo json_encode([
                     'success' => true,
                     'count' => 0,
@@ -308,13 +399,22 @@ try {
             $pdo->beginTransaction();
             
             try {
-                // Удаляем только не в очереди установки — иначе report во время apt сбрасывает install_queued
-                $deleteStmt = $pdo->prepare(
-                    "DELETE FROM node_updates WHERE node_id = ? AND COALESCE(install_queued, 0) = 0"
-                );
-                $deleteStmt->execute([$nodeId]);
-                $deleted = $deleteStmt->rowCount();
-                app_log("[updates] stored {$deleted}→" . count($updates) . " updates (node={$nodeName})", 'debug');
+                // Удаляем только не в очереди установки — иначе report во время apt сбрасывает install_queued.
+                // При сбое проверки (check_error) старый список не трогаем: новые
+                // строки апсертятся поверх, остальные остаются как были.
+                if ($checkError === '') {
+                    $deleteStmt = $pdo->prepare(
+                        "DELETE FROM node_updates WHERE node_id = ? AND COALESCE(install_queued, 0) = 0"
+                    );
+                    $deleteStmt->execute([$nodeId]);
+                    $deleted = $deleteStmt->rowCount();
+                    app_log("[updates] stored {$deleted}→" . count($updates) . " updates (node={$nodeName})", 'debug');
+                } else {
+                    app_log(
+                        "[updates] partial report on failed check, upsert without delete (node={$nodeName}): {$checkError}",
+                        'warning'
+                    );
+                }
                 
                 // Upsert: версии обновляем, install_queued сохраняем
                 $insertStmt = $pdo->prepare("INSERT INTO node_updates 
@@ -369,6 +469,10 @@ try {
                 // Коммитим транзакцию
                 $pdo->commit();
                 
+                // Статус проверки: даже при частичном отчёте причина сбоя
+                // нужна UI, иначе он снова покажет «всё обновлено».
+                updates_save_status($pdo, (int)$nodeId, $checkError, $saved);
+                
                 app_log("[updates] saved {$saved} updates (node={$nodeName}), errors=" . count($errors), 'info');
                 if (!empty($errors)) {
                     app_log("[updates] errors (node={$nodeName}): " . implode(", ", $errors), 'warning');
@@ -391,6 +495,7 @@ try {
                 'success' => true,
                 'count' => $saved,
                 'message' => "Saved {$saved} updates for node {$nodeName}",
+                'check_error' => $checkError,
                 'errors' => $errors
             ]);
             exit;
@@ -455,6 +560,21 @@ try {
         // Обработка запросов от пользователя
         if ($action === 'check') {
             $nodeId = $_GET['node_id'] ?? null;
+
+            // Строки удалённых нод иначе висят годами: JOIN с nodes их скрывает,
+            // но в базе они остаются и «всплывают» при совпадении id.
+            try {
+                $orphans = $pdo->exec(
+                    "DELETE nu FROM node_updates nu
+                       LEFT JOIN nodes n ON n.id = nu.node_id
+                      WHERE n.id IS NULL"
+                );
+                if ($orphans) {
+                    app_log("[updates] removed {$orphans} orphaned rows (node deleted)", 'info');
+                }
+            } catch (Throwable $e) {
+                app_log_error('[updates] orphan cleanup failed: ' . $e->getMessage());
+            }
             
             // Отправляем команду проверки обновлений
             if ($nodeId) {

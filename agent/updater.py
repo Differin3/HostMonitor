@@ -10,111 +10,182 @@ except ImportError:
 
 
 class UpdaterMixin:
-    def check_updates(self):
-        # Проверка доступных обновлений через apt для Debian/Ubuntu
-        updates = []
+    # Сколько ждём `apt-get update`. Раньше было 60 с, и на медленном зеркале
+    # проверка просто обрывалась таймаутом.
+    APT_UPDATE_TIMEOUT = 90
+
+    def _apt_error_line(self, proc) -> str:
+        """Короткая причина сбоя apt — её панель показывает в UI.
+
+        Полотно вывода apt уходит в лог, а в отчёт — одна строка: иначе
+        предупреждение на странице превращается в километр текста.
+        """
+        stderr = getattr(proc, 'stderr', '') or ''
+        stdout = getattr(proc, 'stdout', '') or ''
+        for stream in (stderr, stdout):
+            for line in stream.splitlines():
+                line = line.strip()
+                if line.startswith(('E:', 'Err:')):
+                    return line[:300]
+        tail = stderr.strip().splitlines() or stdout.strip().splitlines()
+        return tail[-1][:300] if tail else 'apt завершился с ошибкой'
+
+    def _installed_versions(self) -> dict:
+        """Установленные версии всех пакетов одним вызовом dpkg-query.
+
+        Раньше на каждый пакет шёл отдельный ``apt-cache show``, а он отдаёт
+        версию-кандидат из репозитория. В колонке «Текущая версия» из-за
+        этого стояла та же новая версия, что и в «Новой».
+        """
+        versions = {}
         try:
-            # Обновляем список пакетов (с таймаутом)
+            res = subprocess.run(
+                ['dpkg-query', '-W', '-f=${Package}\t${Version}\n'],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode == 0:
+                for line in (res.stdout or '').splitlines():
+                    parts = line.split('\t')
+                    if len(parts) == 2 and parts[0].strip():
+                        versions[parts[0].strip()] = parts[1].strip()
+            else:
+                _log(f'dpkg-query failed: {(res.stderr or "")[:200]}')
+        except Exception as e:
+            _log(f'dpkg-query exception: {e}')
+        return versions
+
+    def _security_packages(self, names) -> set:
+        """Пакеты, кандидат которых приходит из security-репозитория.
+
+        Один вызов ``apt-cache policy`` на весь список: per-package вызовы
+        на сотне пакетов легко переваливали за минуту, а панель считает
+        зависшую проверку таймаутом.
+        """
+        if not names:
+            return set()
+        found = set()
+        try:
+            res = subprocess.run(
+                ['apt-cache', 'policy', *names],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        except Exception as e:
+            _log(f'apt-cache policy exception: {e}')
+            return found
+        # Формат: строка без отступа — имя пакета с двоеточием, ниже с
+        # отступом идут версии и строки репозиториев (там и виден security).
+        current = ''
+        for line in (res.stdout or '').splitlines():
+            if line and not line[0].isspace():
+                current = line.split(':', 1)[0].strip()
+                continue
+            if current and 'security' in line.lower():
+                found.add(current)
+        return found
+
+    def check_updates(self):
+        # Проверка доступных обновлений через apt для Debian/Ubuntu.
+        #
+        # Сбой `apt-get update` больше НЕ обнуляет результат: чаще всего он
+        # означает лишь устаревшие индексы (например, сторонний репозиторий
+        # перестал публиковать релиз), а `apt list --upgradable` по ним всё
+        # равно перечисляет пакеты. Причина уходит в отчёт (check_error),
+        # чтобы панель не показывала «0 обновлений» молча.
+        self.last_updates_error = ''
+        updates = []
+
+        try:
             _log("Updating package list...")
             update_result = subprocess.run(
                 ['apt-get', 'update'],
                 capture_output=True,
                 text=True,
-                timeout=60,
+                timeout=self.APT_UPDATE_TIMEOUT,
                 check=False
             )
             if update_result.returncode != 0:
-                _log(f"apt-get update failed: {update_result.stderr[:200]}")
-                return updates
-            
-            # Получаем список обновляемых пакетов через apt list --upgradable
+                self.last_updates_error = self._apt_error_line(update_result)
+                _log(f"apt-get update failed ({update_result.returncode}): {self.last_updates_error}")
+        except subprocess.TimeoutExpired:
+            self.last_updates_error = f'apt-get update: таймаут {self.APT_UPDATE_TIMEOUT} с'
+            _log(self.last_updates_error)
+        except FileNotFoundError:
+            self.last_updates_error = 'apt/apt-get не найден на ноде'
+            _log("apt/apt-get not found, skipping update check")
+            return updates
+        except Exception as e:
+            self.last_updates_error = f'apt-get update: {e}'
+            _log(f"Error checking updates: {e}")
+
+        parsed = []
+        try:
             _log("Checking for upgradable packages...")
             result = subprocess.run(
                 ['apt', 'list', '--upgradable'],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=60,
+                check=False
             )
-            
             if result.returncode != 0:
-                _log(f"apt list failed: {result.stderr[:200]}")
+                if not self.last_updates_error:
+                    self.last_updates_error = self._apt_error_line(result)
+                _log(f"apt list failed: {(result.stderr or '')[:200]}")
                 return updates
-            
-            # Парсим вывод apt list --upgradable
-            # Формат: package/version,version [upgradable from: version]
-            lines = result.stdout.strip().split('\n')
-            for line in lines[1:]:  # Пропускаем заголовок
+
+            # Формат строки: package/version,version [upgradable from: version]
+            for line in (result.stdout or '').strip().split('\n')[1:]:
+                line = line.strip()
                 if not line or 'Listing...' in line:
                     continue
-                # Формат: package/version,version [upgradable from: version]
-                if '/' in line and 'upgradable' in line:
-                    try:
-                        # Извлекаем имя пакета и версии
-                        parts = line.split()
-                        if len(parts) >= 1:
-                            pkg_info = parts[0]  # package/version,version
-                            if '/' in pkg_info:
-                                pkg_name, versions = pkg_info.split('/', 1)
-                                # Версии могут быть: version,version или просто version
-                                if ',' in versions:
-                                    new_version, _ = versions.split(',', 1)
-                                else:
-                                    new_version = versions
-                                
-                                # Получаем текущую версию из apt-cache
-                                current_version = 'Unknown'
-                                try:
-                                    cache_result = subprocess.run(
-                                        ['apt-cache', 'show', pkg_name],
-                                        capture_output=True,
-                                        text=True,
-                                        timeout=5
-                                    )
-                                    if cache_result.returncode == 0:
-                                        for cache_line in cache_result.stdout.split('\n'):
-                                            if cache_line.startswith('Version:'):
-                                                current_version = cache_line.split(':', 1)[1].strip()
-                                                break
-                                except Exception:
-                                    pass
-                                
-                                # Определяем приоритет (security/important/normal)
-                                priority = 'normal'
-                                try:
-                                    # Проверяем через apt-cache policy, есть ли security updates
-                                    policy_result = subprocess.run(
-                                        ['apt-cache', 'policy', pkg_name],
-                                        capture_output=True,
-                                        text=True,
-                                        timeout=5
-                                    )
-                                    if 'security' in policy_result.stdout.lower():
-                                        priority = 'security'
-                                    elif 'important' in policy_result.stdout.lower():
-                                        priority = 'important'
-                                except Exception:
-                                    pass
-                                
-                                updates.append({
-                                    'package': pkg_name,
-                                    'current_version': current_version,
-                                    'new_version': new_version,
-                                    'priority': priority,
-                                    'node_id': None,  # Будет заполнено при отправке
-                                    'node_name': self.node_name
-                                })
-                    except Exception as e:
-                        _log(f"Error parsing update line '{line}': {e}")
-                        continue
-            
-            _log(f"Found {len(updates)} available updates")
+                if '/' not in line or 'upgradable' not in line:
+                    continue
+                pkg_info = line.split()[0]
+                if '/' not in pkg_info:
+                    continue
+                pkg_name, versions = pkg_info.split('/', 1)
+                new_version = versions.split(',', 1)[0] if ',' in versions else versions
+                parsed.append((pkg_name.strip(), new_version.strip()))
         except subprocess.TimeoutExpired:
-            _log("Timeout while checking updates")
-        except FileNotFoundError:
-            _log("apt/apt-get not found, skipping update check")
+            if not self.last_updates_error:
+                self.last_updates_error = 'apt list --upgradable: таймаут 60 с'
+            _log(self.last_updates_error)
         except Exception as e:
-            _log(f"Error checking updates: {e}")
+            if not self.last_updates_error:
+                self.last_updates_error = f'apt list: {e}'
+            _log(f"Error listing updates: {e}")
+
+        if parsed:
+            installed = self._installed_versions()
+            security = self._security_packages([name for name, _ in parsed])
+            for pkg_name, new_version in parsed:
+                updates.append({
+                    'package': pkg_name,
+                    'current_version': installed.get(pkg_name, 'Unknown'),
+                    'new_version': new_version,
+                    'priority': 'security' if pkg_name in security else 'normal',
+                    'node_id': None,  # Будет заполнено при отправке
+                    'node_name': self.node_name,
+                })
+
+        _log(f"Found {len(updates)} available updates"
+             + (f", ошибка проверки: {self.last_updates_error}" if self.last_updates_error else ""))
         return updates
+
+
+    # Опции apt-get для неинтерактивной установки. Без них dpkg на вопрос
+    # «заменить изменённый конфиг?» в non-tty отвечает по умолчанию, и
+    # обновление пакета молча оставляет старый conffile (или падает).
+    APT_INSTALL_OPTS = (
+        '-o', 'Dpkg::Options::=--force-confdef',
+        '-o', 'Dpkg::Options::=--force-confold',
+    )
 
     def install_update(self, package):
         # Установка обновления пакета через apt-get
@@ -127,11 +198,12 @@ class UpdaterMixin:
         try:
             _log(f"Running: apt-get install -y {package}")
             result = subprocess.run(
-                ['apt-get', 'install', '-y', package],
+                ['apt-get', 'install', '-y', *self.APT_INSTALL_OPTS, package],
                 capture_output=True,
                 text=True,
                 timeout=300,  # 5 минут на установку
-                check=False
+                check=False,
+                env=dict(os.environ, DEBIAN_FRONTEND='noninteractive')
             )
             
             _log(f"apt-get exit code: {result.returncode}")
@@ -185,7 +257,7 @@ class UpdaterMixin:
             _log(f"Traceback: {traceback.format_exc()}")
             return False, None, error_message
 
-    def send_updates(self, updates, os_info=None):
+    def send_updates(self, updates, os_info=None, check_error=''):
         # Отправка списка обновлений на сервер
         if os_info is None:
             os_info = self.get_os_info()
@@ -198,6 +270,10 @@ class UpdaterMixin:
             'os_info': os_info,
             'updates': updates
         }
+        # Причина сбоя проверки. Пустой список при ошибке apt — это НЕ «нода
+        # обновлена», и панель не должна стирать ранее собранный список.
+        if check_error:
+            data['check_error'] = str(check_error)[:500]
         
         _log(f"Sending {len(updates)} updates to server", level="debug")
         resp = _request_with_retry(

@@ -44,6 +44,35 @@ const showToast = (message, type = 'info') => {
     if (window.showToast) window.showToast(message, type);
 };
 
+/**
+ * Причины сбоя проверки по нодам.
+ *
+ * Пустой список пакетов на странице выглядит как «всё обновлено», хотя
+ * проверка могла упасть (например, сломанный сторонний репозиторий в apt).
+ * Агент присылает причину, панель хранит её в node_update_status — здесь
+ * показываем предупреждением, а не молчим.
+ */
+function renderUpdateWarnings(nodeStatus) {
+    const box = document.getElementById('updates-warnings');
+    if (!box) return;
+    const rows = Object.values(nodeStatus || {}).filter((s) => s && s.last_error);
+    if (!rows.length) {
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+    }
+    const escHtml = typeof window.esc === 'function' ? window.esc : (v) => String(v ?? '');
+    box.innerHTML = rows.map((s) => `
+        <div class="updates-warning">
+            <i data-lucide="alert-triangle"></i>
+            <span><strong>${escHtml(s.node_name)}</strong>: проверка обновлений не удалась — ${escHtml(s.last_error)}</span>
+        </div>`).join('');
+    box.hidden = false;
+    if (typeof lucide !== 'undefined') {
+        lucide.createIcons();
+    }
+}
+
 async function fetchJson(path, options = {}) {
     try {
         const res = await fetch(`${API_URL}${path}`, { credentials: 'include', ...options });
@@ -97,6 +126,7 @@ async function refreshUpdatesList(silent = true) {
         pruneSelectedKeys();
         applyFilters();
         updateStats(result);
+        renderUpdateWarnings(result.node_status);
     } catch (error) {
         if (!silent) {
             console.error('Error refreshing updates list:', error);
@@ -160,6 +190,7 @@ async function checkUpdates(silent = false) {
             
             applyFilters();
             updateStats(result);
+            renderUpdateWarnings(result.node_status);
             if (updatesData.length > 0) {
                 const nodeName = nodeId ? allNodes.find(n => n.id.toString() === nodeId)?.name : '';
                 showToast(`Найдено обновлений: ${result.total_updates || 0}${nodeName ? ` для ${nodeName}` : ''}`, 'success');

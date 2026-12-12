@@ -373,8 +373,11 @@ class TransportMixin:
                 # Проверка обновлений
                 os_info = self.get_os_info()
                 updates = self.check_updates()
-                # Отправляем обновления на сервер
-                self.send_updates(updates, os_info)
+                # Отправляем обновления на сервер. Если apt упал (например,
+                # сторонний репозиторий перестал публиковать релиз), список
+                # может быть пустым — причину передаём, чтобы панель не
+                # приняла это за «обновлений нет» и не стёрла свои данные.
+                self.send_updates(updates, os_info, getattr(self, 'last_updates_error', ''))
                 return True
             elif command.startswith('install-updates') or command.startswith('install-update-batch'):
                 # Пакетная установка: список пакетов с панели (pending-install)
@@ -413,14 +416,23 @@ class TransportMixin:
                 _log(f'Batch install {len(safe)} packages via apt-get')
                 ok_all = True
                 try:
-                    # Один apt-get на всю пачку (быстрее, чем по одному)
+                    # Один apt-get на всю пачку (быстрее, чем по одному).
+                    # noninteractive + force-confdef/confold: без них dpkg в
+                    # non-tty молча сохраняет старый conffile либо падает на
+                    # вопросе о нём, а установка считается «успешной».
                     timeout = min(3600, max(300, 60 * len(safe)))
                     result = subprocess.run(
-                        ['apt-get', 'install', '-y', *safe],
+                        [
+                            'apt-get', 'install', '-y',
+                            '-o', 'Dpkg::Options::=--force-confdef',
+                            '-o', 'Dpkg::Options::=--force-confold',
+                            *safe,
+                        ],
                         capture_output=True,
                         text=True,
                         timeout=timeout,
                         check=False,
+                        env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'),
                     )
                     batch_ok = result.returncode == 0
                     err_tail = (result.stderr or result.stdout or '')[-800:]

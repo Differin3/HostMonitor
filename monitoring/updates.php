@@ -3,6 +3,29 @@ require_once __DIR__ . '/includes/layout.php';
 
 render_layout_start('Обновления системы', 'updates');
 ?>
+<style>
+/* Предупреждения проверки: сбой apt на ноде раньше выглядел как «0 пакетов». */
+.updates-warnings { display: flex; flex-direction: column; gap: 8px; margin-top: 24px; }
+.updates-warnings[hidden] { display: none; }
+.updates-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(251, 191, 36, .45);
+    background: rgba(251, 191, 36, .08);
+    color: #fbbf24;
+    font-size: 13px;
+    line-height: 1.4;
+}
+.updates-warning i { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; }
+.updates-warning > span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 820px) {
+    .updates-warnings { margin-top: 12px; }
+    .updates-warning { font-size: 12.5px; }
+}
+</style>
         <div class="stats-grid stats-grid-dash">
         <div class="stat-card">
             <div class="stat-card-icon" style="background: linear-gradient(180deg, #60a5fa, #2563eb);">
@@ -87,6 +110,8 @@ render_layout_start('Обновления системы', 'updates');
             <input type="text" id="updates-search" placeholder="Поиск пакета...">
         </div>
     </div>
+
+    <div id="updates-warnings" class="updates-warnings" hidden></div>
 
     <div class="card" style="margin-top: 24px;">
         <div class="card-header">
