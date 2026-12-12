@@ -31,7 +31,7 @@ if (!function_exists('updates_classify_check_error')) {
             || str_contains($lower, 'no such file')) {
             return 'unsupported';
         }
-        // Нет прав на apt: лок-файлы, EACCES, «are you root».
+        // Нет прав на apt: лок-файлы, EACCES, «are you root», sudo без NOPASSWD.
         foreach ([
             'отказано в доступе',
             'permission denied',
@@ -42,6 +42,9 @@ if (!function_exists('updates_classify_check_error')) {
             'unable to lock',
             '/var/lib/apt/lists/lock',
             '/var/lib/dpkg/lock',
+            'a password is required',
+            'is not allowed to execute',
+            'sudo:',
         ] as $needle) {
             if (str_contains($lower, $needle)) {
                 return 'unsupported';

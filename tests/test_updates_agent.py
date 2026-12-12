@@ -64,6 +64,18 @@ def with_fake_run(fake, func):
         updater_mod.subprocess.run = real
 
 
+def base(argv):
+    """argv без префикса sudo: тест гоняется и от root, и от обычного юзера.
+
+    runtime.apt_prefix() под root не добавляет ничего, а под monitoring —
+    ``sudo -n``. Проверять надо саму команду apt, а не префикс.
+    """
+    argv = list(argv or [])
+    if argv and str(argv[0]).split('/')[-1] == 'sudo':
+        return argv[2:]
+    return argv
+
+
 def make_agent():
     class Agent(updater_mod.UpdaterMixin):
         node_name = "test-node"
@@ -115,13 +127,13 @@ def test_broken_repo_does_not_kill_check():
 
     def fake(argv, **kwargs):
         calls.append(argv)
-        if argv[:2] == ["apt-get", "update"]:
+        if base(argv)[:2] == ["apt-get", "update"]:
             return APT_UPDATE_BROKEN
-        if argv[:3] == ["apt", "list", "--upgradable"]:
+        if base(argv)[:3] == ["apt", "list", "--upgradable"]:
             return APT_LIST_TWO
-        if argv[:2] == ["dpkg-query", "-W"]:
+        if base(argv)[:2] == ["dpkg-query", "-W"]:
             return DPKG_W
-        if argv[:2] == ["apt-cache", "policy"]:
+        if base(argv)[:2] == ["apt-cache", "policy"]:
             return POLICY
         raise AssertionError(f"неожиданный вызов {argv}")
 
@@ -139,13 +151,13 @@ def test_broken_repo_does_not_kill_check():
 
 def test_current_version_from_dpkg():
     def fake(argv, **kwargs):
-        if argv[:2] == ["apt-get", "update"]:
+        if base(argv)[:2] == ["apt-get", "update"]:
             return Proc(returncode=0)
-        if argv[:3] == ["apt", "list", "--upgradable"]:
+        if base(argv)[:3] == ["apt", "list", "--upgradable"]:
             return APT_LIST_TWO
-        if argv[:2] == ["dpkg-query", "-W"]:
+        if base(argv)[:2] == ["dpkg-query", "-W"]:
             return DPKG_W
-        if argv[:2] == ["apt-cache", "policy"]:
+        if base(argv)[:2] == ["apt-cache", "policy"]:
             return POLICY
         raise AssertionError(f"неожиданный вызов {argv}")
 
@@ -158,13 +170,13 @@ def test_current_version_from_dpkg():
 
 def test_security_priority():
     def fake(argv, **kwargs):
-        if argv[:2] == ["apt-get", "update"]:
+        if base(argv)[:2] == ["apt-get", "update"]:
             return Proc(returncode=0)
-        if argv[:3] == ["apt", "list", "--upgradable"]:
+        if base(argv)[:3] == ["apt", "list", "--upgradable"]:
             return APT_LIST_TWO
-        if argv[:2] == ["dpkg-query", "-W"]:
+        if base(argv)[:2] == ["dpkg-query", "-W"]:
             return DPKG_W
-        if argv[:2] == ["apt-cache", "policy"]:
+        if base(argv)[:2] == ["apt-cache", "policy"]:
             # один вызов на все пакеты
             eq(len(argv), 4, "apt-cache policy вызван один раз на весь список")
             return POLICY
@@ -178,9 +190,9 @@ def test_security_priority():
 
 def test_no_updates_no_error():
     def fake(argv, **kwargs):
-        if argv[:2] == ["apt-get", "update"]:
+        if base(argv)[:2] == ["apt-get", "update"]:
             return Proc(returncode=0)
-        if argv[:3] == ["apt", "list", "--upgradable"]:
+        if base(argv)[:3] == ["apt", "list", "--upgradable"]:
             return Proc(returncode=0, stdout="Listing...\n")
         raise AssertionError(f"неожиданный вызов {argv}")
 
@@ -223,7 +235,7 @@ def test_install_uses_noninteractive_options():
     ok, version, err = with_fake_run(fake, lambda: agent.install_update("curl"))
 
     # install_update после apt-get зовёт ещё dpkg-query — берём именно apt-get.
-    apt_calls = [(argv, kw) for argv, kw in calls if argv[:2] == ["apt-get", "install"]]
+    apt_calls = [(argv, kw) for argv, kw in calls if base(argv)[:2] == ["apt-get", "install"]]
     check(len(apt_calls) == 1, "apt-get install вызван один раз", str(calls))
     argv, kw = apt_calls[0] if apt_calls else ([], {})
 
@@ -233,12 +245,63 @@ def test_install_uses_noninteractive_options():
     check("Dpkg::Options::=--force-confold" in argv, "force-confold передан", str(argv))
 
 
+def test_apt_calls_use_sudo_for_nonroot():
+    """Агент под пользователем monitoring не может писать в лок apt.
+
+    Регрессия: именно из-за этого на Home Assistant проверка обновлений всегда
+    падала с «Отказано в доступе». Теперь apt зовётся через sudo -n (правило
+    NOPASSWD кладёт установщик), а не напрямую.
+    """
+    calls = []
+    real_prefix = updater_mod.apt_prefix
+    updater_mod.apt_prefix = lambda: ['/usr/bin/sudo', '-n']
+
+    def fake(argv, **kwargs):
+        calls.append(list(argv))
+        if base(argv)[:2] == ["apt-get", "update"]:
+            return Proc(returncode=0)
+        if base(argv)[:3] == ["apt", "list", "--upgradable"]:
+            return Proc(returncode=0, stdout="Listing...\n")
+        raise AssertionError(f"неожиданный вызов {argv}")
+
+    try:
+        updates = with_fake_run(fake, make_agent().check_updates)
+    finally:
+        updater_mod.apt_prefix = real_prefix
+
+    eq(updates, [], "проверка проходит с sudo-префиксом")
+    check(
+        all(str(a[0]).endswith('sudo') for a in calls),
+        "apt и apt-get вызваны через sudo",
+        str(calls),
+    )
+
+
+def test_apt_prefix_root_has_no_sudo():
+    """Под root префикса нет; под обычным юзером — sudo -n (если он есть)."""
+    import os as os_mod
+    real_euid = os_mod.geteuid
+    try:
+        os_mod.geteuid = lambda: 0
+        eq(updater_mod.apt_prefix(), [], "root: без sudo")
+        os_mod.geteuid = lambda: 1000
+        if os_mod.path.exists('/usr/bin/sudo'):
+            eq(updater_mod.apt_prefix(), ['/usr/bin/sudo', '-n'], "не root: sudo -n")
+        else:
+            eq(updater_mod.apt_prefix(), [], "sudo нет: без префикса")
+    finally:
+        os_mod.geteuid = real_euid
+
+
 def main() -> int:
     print("check_updates:")
     test_broken_repo_does_not_kill_check()
     test_current_version_from_dpkg()
     test_security_priority()
     test_no_updates_no_error()
+    print("sudo для non-root агента:")
+    test_apt_calls_use_sudo_for_nonroot()
+    test_apt_prefix_root_has_no_sudo()
     print("send_updates / install_update:")
     test_send_updates_passes_check_error()
     test_install_uses_noninteractive_options()

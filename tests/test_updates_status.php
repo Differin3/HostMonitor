@@ -74,6 +74,20 @@ eq(
 );
 
 eq(
+    updates_classify_check_error('sudo: a password is required'),
+    'unsupported',
+    'sudo без NOPASSWD (агент не root) — unsupported'
+);
+
+eq(
+    updates_classify_check_error(
+        'sudo: monitoring is not allowed to execute /usr/bin/apt-get as root'
+    ),
+    'unsupported',
+    'sudo не разрешён для apt-get — unsupported'
+);
+
+eq(
     updates_classify_check_error(
         "E: The repository 'https://pkg.cloudflareclient.com bullseye Release' does not have a Release file."
     ),

@@ -10,11 +10,11 @@ import time  # таймеры
 from threading import Thread
 from datetime import datetime  # время
 try:
-    from .runtime import _log, _get_verify, _request_once, _request_with_retry
+    from .runtime import _log, _get_verify, _request_once, _request_with_retry, apt_prefix
     from .auth import AgentAuth
     from .commands import command_is_allowed
 except ImportError:
-    from runtime import _log, _get_verify, _request_once, _request_with_retry
+    from runtime import _log, _get_verify, _request_once, _request_with_retry, apt_prefix
     try:
         from auth import AgentAuth
     except Exception:
@@ -423,7 +423,7 @@ class TransportMixin:
                     timeout = min(3600, max(300, 60 * len(safe)))
                     result = subprocess.run(
                         [
-                            'apt-get', 'install', '-y',
+                            *apt_prefix(), 'apt-get', 'install', '-y',
                             '-o', 'Dpkg::Options::=--force-confdef',
                             '-o', 'Dpkg::Options::=--force-confold',
                             *safe,

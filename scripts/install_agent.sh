@@ -405,7 +405,11 @@ if id "monitoring" &>/dev/null; then
     # Двоеточие в monitoring:monitoring для sudoers нужно экранировать — иначе
     # syntax error, который ломает КАЖДЫЙ вызов sudo в системе. Файл пишем через
     # временный и проверяем visudo -c, чтобы не оставить битый sudoers.
-    SUDOERS_LINE="monitoring ALL=(ALL) NOPASSWD: /usr/sbin/ufw, /usr/sbin/iptables, /usr/sbin/iptables-save, /usr/bin/chown -R monitoring\\:monitoring ${INSTALL_DIR}/.git"
+    # apt-* здесь потому, что агент ставится под monitoring, а apt требует root:
+    # без этого правила проверка и установка обновлений на ноде падали с
+    # «Отказано в доступе» (лок /var/lib/apt) — агент теперь зовёт их через
+    # sudo -n, см. runtime.apt_prefix().
+    SUDOERS_LINE="monitoring ALL=(ALL) NOPASSWD: /usr/sbin/ufw, /usr/sbin/iptables, /usr/sbin/iptables-save, /usr/bin/chown -R monitoring\\:monitoring ${INSTALL_DIR}/.git, /usr/bin/apt-get, /usr/bin/apt, /usr/bin/apt-cache"
     printf '%s\n' "${SUDOERS_LINE}" | sudo tee "${SUDOERS_FILE}.tmp" >/dev/null
     if ! command -v visudo >/dev/null 2>&1 || sudo visudo -cf "${SUDOERS_FILE}.tmp" >/dev/null 2>&1; then
         sudo chmod 0440 "${SUDOERS_FILE}.tmp"

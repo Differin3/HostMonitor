@@ -4,9 +4,9 @@ import pathlib  # пути
 import subprocess  # внешние команды
 import time  # таймеры
 try:
-    from .runtime import _log, _get_verify, _request_with_retry
+    from .runtime import _log, _get_verify, _request_with_retry, apt_prefix
 except ImportError:
-    from runtime import _log, _get_verify, _request_with_retry
+    from runtime import _log, _get_verify, _request_with_retry, apt_prefix
 
 
 class UpdaterMixin:
@@ -69,7 +69,7 @@ class UpdaterMixin:
         found = set()
         try:
             res = subprocess.run(
-                ['apt-cache', 'policy', *names],
+                [*apt_prefix(), 'apt-cache', 'policy', *names],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -103,7 +103,7 @@ class UpdaterMixin:
         try:
             _log("Updating package list...")
             update_result = subprocess.run(
-                ['apt-get', 'update'],
+                [*apt_prefix(), 'apt-get', 'update'],
                 capture_output=True,
                 text=True,
                 timeout=self.APT_UPDATE_TIMEOUT,
@@ -127,7 +127,7 @@ class UpdaterMixin:
         try:
             _log("Checking for upgradable packages...")
             result = subprocess.run(
-                ['apt', 'list', '--upgradable'],
+                [*apt_prefix(), 'apt', 'list', '--upgradable'],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -198,7 +198,7 @@ class UpdaterMixin:
         try:
             _log(f"Running: apt-get install -y {package}")
             result = subprocess.run(
-                ['apt-get', 'install', '-y', *self.APT_INSTALL_OPTS, package],
+                [*apt_prefix(), 'apt-get', 'install', '-y', *self.APT_INSTALL_OPTS, package],
                 capture_output=True,
                 text=True,
                 timeout=300,  # 5 минут на установку

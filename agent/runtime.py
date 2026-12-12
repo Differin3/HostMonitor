@@ -198,6 +198,26 @@ def _log(msg: str, level: str = "info") -> None:
     print(f"[agent] {datetime.now().isoformat()} {lvl.upper():<7} {msg}", flush=True)
 
 
+def apt_prefix() -> list:
+    """Префикс для вызовов apt: root — как есть, иначе ``sudo -n``.
+
+    Установщик ставит агента под пользователем monitoring (не root), а apt
+    требует root на лок /var/lib/apt. Раньше агент звал apt-get напрямую, и на
+    таких нодах проверка обновлений всегда падала с «Отказано в доступе» —
+    например, на Home Assistant. ``-n`` важен: без NOPASSWD-правила вызов
+    должен сразу упасть с ошибкой, а не ждать пароль в неинтерактивном процессе.
+    """
+    try:
+        if os.geteuid() == 0:
+            return []
+    except Exception:
+        return []
+    for path in ('/usr/bin/sudo', '/bin/sudo', '/usr/local/bin/sudo'):
+        if os.path.exists(path):
+            return [path, '-n']
+    return []
+
+
 def _request_with_retry(method: str, url: str, **kwargs) -> Optional[requests.Response]:
     # HTTP-запрос с повторами и задержкой
     max_retries = int(os.getenv("MAX_RETRIES", "3"))
