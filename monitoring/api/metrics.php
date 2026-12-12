@@ -329,7 +329,10 @@ function handleGet($pdo) {
     }
 
     $bucket = metrics_bucket_seconds((int)$from, (int)$to, $limit);
-    $select = "FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(timestamp) / {$bucket}) * {$bucket}) AS ts,
+    // Колонки только из metrics, поэтому префикс обязателен: без него
+    // `timestamp` неоднозначен, как только в запросе появляется второй
+    // источник (был LEFT JOIN gpu_metrics), и запрос падал с 1052.
+    $select = "FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(metrics.timestamp) / {$bucket}) * {$bucket}) AS ts,
                AVG(cpu_percent) AS cpu,
                AVG(memory_percent) AS ram,
                AVG(disk_percent) AS disk,
@@ -345,20 +348,20 @@ function handleGet($pdo) {
                MAX(network_out_total) AS network_out_total";
 
     if ($nodeId) {
+        // gpu_metrics здесь не нужен: в выборке нет ни одной его колонки,
+        // а join только размножал строки metrics при совпадении timestamp.
         $sql = "SELECT {$select}
                 FROM metrics
-                LEFT JOIN gpu_metrics gm ON gm.node_id = ? AND gm.timestamp = metrics.timestamp
-                WHERE node_id = ?
-                  AND timestamp BETWEEN FROM_UNIXTIME(?) AND FROM_UNIXTIME(?)
+                WHERE metrics.node_id = ?
+                  AND metrics.timestamp BETWEEN FROM_UNIXTIME(?) AND FROM_UNIXTIME(?)
                 GROUP BY 1
                 ORDER BY ts ASC";
         $stmt = $pdo->prepare($sql);
-        $stmt->execute([$nodeId, $nodeId, $from, $to]);
+        $stmt->execute([$nodeId, $from, $to]);
     } else {
         $sql = "SELECT {$select}
                 FROM metrics
-                LEFT JOIN gpu_metrics gm ON gm.timestamp = metrics.timestamp
-                WHERE timestamp BETWEEN FROM_UNIXTIME(?) AND FROM_UNIXTIME(?)
+                WHERE metrics.timestamp BETWEEN FROM_UNIXTIME(?) AND FROM_UNIXTIME(?)
                 GROUP BY 1
                 ORDER BY ts ASC";
         $stmt = $pdo->prepare($sql);
