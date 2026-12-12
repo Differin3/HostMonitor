@@ -793,6 +793,11 @@ fwrite(STDOUT, "[jobs] воркер запущен, pid " . getmypid() . "\n");
     } catch (Throwable $e) {
         error_log('[jobs] воркер: ' . $e->getMessage());
         fwrite(STDERR, '[jobs] ' . $e->getMessage() . "\n");
+        // getDbConnection() кэширует PDO в static: без сброса следующий вызов
+        // вернул бы тот же мёртвый дескриптор и ошибка повторялась бы каждые
+        // 5 секунд бесконечно (после рестарта mysqld так и было: ~17k строк
+        // в журнале в сутки и неработающий воркер).
+        getDbConnection(true);
         $pdo = null;
         sleep(5);
     }
