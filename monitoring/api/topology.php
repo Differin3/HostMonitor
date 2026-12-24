@@ -150,6 +150,7 @@ function topo_upnp_merge(array $a, array $b): array
     $base['is_igd'] = max((int)($base['is_igd'] ?? 0), (int)($other['is_igd'] ?? 0));
     $base['bytes_sent'] = max((int)($base['bytes_sent'] ?? 0), (int)($other['bytes_sent'] ?? 0));
     $base['bytes_received'] = max((int)($base['bytes_received'] ?? 0), (int)($other['bytes_received'] ?? 0));
+    $base['mapping_count'] = max((int)($base['mapping_count'] ?? 0), (int)($other['mapping_count'] ?? 0));
     if (topo_ports_up($other['ports'] ?? null) > topo_ports_up($base['ports'] ?? null)) {
         $base['ports'] = $other['ports'];
     }
@@ -332,6 +333,142 @@ function topo_unique_switch(array $graph, array $hostNode, string $parentId): ?s
     return null;
 }
 
+function topo_layout_load(PDO $pdo): array
+{
+    try {
+        $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'netmap_layout'");
+        $stmt->execute();
+        $raw = (string)($stmt->fetchColumn() ?: '');
+        $decoded = $raw !== '' ? json_decode($raw, true) : null;
+        return is_array($decoded) ? $decoded : [];
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+function topo_layout_save(PDO $pdo, array $positions): int
+{
+    $stmt = $pdo->prepare(
+        "INSERT INTO settings (setting_key, setting_value) VALUES ('netmap_layout', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)"
+    );
+    $stmt->execute([json_encode($positions, JSON_UNESCAPED_UNICODE)]);
+    return count($positions);
+}
+
+function topo_history(PDO $pdo, int $nodeId, string $range): array
+{
+    $ranges = ['15m' => 900, '1h' => 3600, '6h' => 21600, '24h' => 86400];
+    if (!isset($ranges[$range])) {
+        $range = '1h';
+    }
+    $since = date('Y-m-d H:i:s', time() - $ranges[$range]);
+    $out = ['node_id' => $nodeId, 'range' => $range, 'series' => [], 'iface' => []];
+
+    try {
+        $stmt = $pdo->prepare(
+            "SELECT timestamp, cpu_percent, memory_percent, disk_percent, network_in, network_out
+             FROM metrics WHERE node_id = ? AND timestamp >= ?
+             ORDER BY timestamp ASC"
+        );
+        $stmt->execute([$nodeId, $since]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $step = max(1, (int)ceil(count($rows) / 80));
+        foreach ($rows as $i => $r) {
+            if ($i % $step !== 0 && $i !== count($rows) - 1) {
+                continue;
+            }
+            $out['series'][] = [
+                't' => (int)strtotime((string)$r['timestamp']),
+                'cpu' => (float)($r['cpu_percent'] ?? 0),
+                'mem' => (float)($r['memory_percent'] ?? 0),
+                'disk' => (float)($r['disk_percent'] ?? 0),
+                'nin' => (float)($r['network_in'] ?? 0),
+                'nout' => (float)($r['network_out'] ?? 0),
+            ];
+        }
+    } catch (Throwable $e) {
+        // История не должна ломать карту.
+    }
+
+    try {
+        $stmt = $pdo->prepare(
+            "SELECT timestamp, SUM(rx_sec) AS rx, SUM(tx_sec) AS tx
+             FROM network_interface_metrics
+             WHERE node_id = ? AND timestamp >= ?
+             GROUP BY timestamp ORDER BY timestamp ASC"
+        );
+        $stmt->execute([$nodeId, $since]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $step = max(1, (int)ceil(count($rows) / 80));
+        foreach ($rows as $i => $r) {
+            if ($i % $step !== 0 && $i !== count($rows) - 1) {
+                continue;
+            }
+            $out['iface'][] = [
+                't' => (int)strtotime((string)$r['timestamp']),
+                'rx' => (float)($r['rx'] ?? 0),
+                'tx' => (float)($r['tx'] ?? 0),
+            ];
+        }
+    } catch (Throwable $e) {
+        // Per-interface метрики опциональны.
+    }
+
+    return $out;
+}
+
+$requestMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$requestAction = $_GET['action'] ?? null;
+
+if ($requestAction === 'history') {
+    $nodeId = (int)($_GET['node_id'] ?? 0);
+    if ($nodeId <= 0) {
+        json_error('node_id required');
+    }
+    $range = (string)($_GET['range'] ?? '1h');
+    echo json_encode(topo_history($pdo, $nodeId, $range), JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($requestAction === 'layout') {
+    if ($requestMethod === 'POST') {
+        if (($auth['auth'] ?? '') !== 'session') {
+            json_error('Only panel users can save layout', 403);
+        }
+        $data = json_decode((string)file_get_contents('php://input'), true) ?: [];
+        $raw = $data['positions'] ?? [];
+        $clean = [];
+        if (is_array($raw)) {
+            foreach ($raw as $id => $pos) {
+                if (count($clean) >= 500 || !is_array($pos)) {
+                    continue;
+                }
+                $x = $pos['x'] ?? null;
+                $y = $pos['y'] ?? null;
+                if (!is_numeric($x) || !is_numeric($y)) {
+                    continue;
+                }
+                $x = (float)$x;
+                $y = (float)$y;
+                if (!is_finite($x) || !is_finite($y)) {
+                    continue;
+                }
+                $key = substr((string)$id, 0, 60);
+                if ($key === '') {
+                    continue;
+                }
+                $clean[$key] = ['x' => round($x, 1), 'y' => round($y, 1)];
+            }
+        }
+        $saved = topo_layout_save($pdo, $clean);
+        echo json_encode(['success' => true, 'saved' => $saved]);
+        exit;
+    }
+    echo json_encode(['layout' => topo_layout_load($pdo)], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 try {
     // Убираем UPnP-устройства, оставшиеся от удалённых нод, чтобы карта не рисовала
     // их связи с несуществующими узлами.
@@ -341,9 +478,14 @@ try {
     }
     $nodes = [];
     try {
-        $nodes = $pdo->query("SELECT id, name, host, status, last_seen FROM nodes ORDER BY name")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $nodes = $pdo->query("SELECT id, name, host, status, last_seen, provider_name, country FROM nodes ORDER BY name")->fetchAll(PDO::FETCH_ASSOC) ?: [];
     } catch (Exception $e) {
-        $nodes = [];
+        try {
+            // Старые установки без provider_name/country.
+            $nodes = $pdo->query("SELECT id, name, host, status, last_seen FROM nodes ORDER BY name")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        } catch (Exception $e2) {
+            $nodes = [];
+        }
     }
     $hbTimeout = function_exists('node_heartbeat_timeout_sec') ? node_heartbeat_timeout_sec() : 180;
     foreach ($nodes as &$nRow) {
@@ -421,9 +563,15 @@ try {
             timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
         )");
-        $stmt = $pdo->query("SELECT nn.node_id, nn.ip FROM network_neighbors nn INNER JOIN nodes n ON n.id = nn.node_id");
+        $stmt = $pdo->query("SELECT nn.node_id, nn.ip, nn.mac, nn.iface, nn.timestamp
+            FROM network_neighbors nn INNER JOIN nodes n ON n.id = nn.node_id");
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $neighByNode[(int)$row['node_id']][] = (string)$row['ip'];
+            $neighByNode[(int)$row['node_id']][] = [
+                'ip' => (string)$row['ip'],
+                'mac' => (string)($row['mac'] ?? ''),
+                'iface' => (string)($row['iface'] ?? ''),
+                'timestamp' => (string)($row['timestamp'] ?? ''),
+            ];
         }
     } catch (Exception $e) {
         $neighByNode = [];
@@ -441,6 +589,16 @@ try {
         $upnp = [];
     }
 
+    $mapCounts = [];
+    try {
+        foreach ($pdo->query("SELECT device_id, COUNT(*) AS c FROM upnp_port_mappings GROUP BY device_id") as $row) {
+            $mapCounts[(int)$row['device_id']] = (int)$row['c'];
+        }
+    } catch (Throwable $e) {
+        $mapCounts = [];
+    }
+
+    $includeClients = !empty($_GET['clients']);
     $graph = [];
     $links = [];
     $parentOf = [];
@@ -530,6 +688,9 @@ try {
             'name' => $n['name'] ?: $id,
             'host' => $host,
             'status' => ($n['status'] ?? '') === 'online' ? 'online' : 'offline',
+            'last_seen' => $n['last_seen'] ?? null,
+            'provider_name' => $n['provider_name'] ?? '',
+            'country' => $n['country'] ?? '',
             'subnet' => $host && topo_private((string)$host) ? topo_cidr((string)$host, $mask) : '',
             'gateway' => $gateway,
             'gateway6' => $gateway6,
@@ -572,6 +733,7 @@ try {
             $portsArr = [];
         }
         $dhcpIps = [];
+        $dhcpHosts = [];
         foreach (($extra['hosts'] ?? []) as $h) {
             if (!is_array($h)) {
                 continue;
@@ -579,6 +741,11 @@ try {
             $hip = topo_any_ip((string)($h['ip'] ?? ''));
             if ($hip) {
                 $dhcpIps[] = $hip;
+                $dhcpHosts[] = [
+                    'ip' => $hip,
+                    'name' => trim((string)($h['name'] ?? $h['hostname'] ?? '')),
+                    'mac' => trim((string)($h['mac'] ?? '')),
+                ];
             }
         }
         $addNode([
@@ -589,17 +756,25 @@ try {
             'host' => $host,
             'wan_ip' => $wanIp,
             'status' => $online ? 'online' : 'offline',
+            'last_seen' => $d['last_seen'] ?? null,
             'subnet' => $host ? topo_cidr((string)$host) : '',
             'manufacturer' => $d['manufacturer'] ?? '',
             'model_name' => $d['model_name'] ?? '',
+            'device_type' => $d['device_type'] ?? '',
+            'ssdp_st' => $d['ssdp_st'] ?? '',
             'is_igd' => (int)($d['is_igd'] ?? 0),
             'discovered_by' => (int)($d['node_id'] ?? 0),
             'ports_up' => topo_ports_up($d['ports'] ?? null),
+            'mapping_count' => $mapCounts[(int)$d['id']] ?? 0,
             'bytes_sent' => (int)($d['bytes_sent'] ?? 0),
             'bytes_received' => (int)($d['bytes_received'] ?? 0),
             'wan_link' => $d['wan_link'] ?? '',
             'connection_status' => $d['connection_status'] ?? '',
             'dhcp_ips' => $dhcpIps,
+            'dhcp_hosts' => $dhcpHosts,
+            'wlan' => is_array($extra['wlan'] ?? null) ? $extra['wlan'] : [],
+            'wlan_clients' => is_array($extra['wlan_clients'] ?? null) ? $extra['wlan_clients'] : [],
+            'dhcp' => is_array($extra['dhcp'] ?? null) ? $extra['dhcp'] : null,
             'cdp' => is_array($extra['cdp'] ?? null) ? $extra['cdp'] : [],
             'ips' => is_array($extra['ips'] ?? null) ? $extra['ips'] : [],
             'ports' => $portsArr,
@@ -624,6 +799,86 @@ try {
         }
         foreach ($n['dhcp_ips'] ?? [] as $hip) {
             $dhcpIndex[$hip] = $nid;
+        }
+    }
+
+    // DHCP/ARP-клиенты как листья на карте (только по запросу ?clients=1).
+    if ($includeClients) {
+        $clientSeeds = [];
+        $addSeed = static function (string $ip, array $meta) use (&$clientSeeds): void {
+            if ($ip === '') {
+                return;
+            }
+            if (!isset($clientSeeds[$ip])) {
+                $clientSeeds[$ip] = $meta;
+                return;
+            }
+            if (($meta['source'] ?? '') === 'dhcp' && ($clientSeeds[$ip]['source'] ?? '') !== 'dhcp') {
+                $clientSeeds[$ip] = array_merge($clientSeeds[$ip], array_filter($meta, static fn($v) => $v !== '' && $v !== null));
+            } elseif (empty($clientSeeds[$ip]['name']) && !empty($meta['name'])) {
+                $clientSeeds[$ip]['name'] = $meta['name'];
+            }
+            if (empty($clientSeeds[$ip]['mac']) && !empty($meta['mac'])) {
+                $clientSeeds[$ip]['mac'] = $meta['mac'];
+            }
+        };
+        foreach ($graph as $n) {
+            foreach (($n['dhcp_hosts'] ?? []) as $h) {
+                $ip = topo_any_ip((string)($h['ip'] ?? ''));
+                if (!$ip) {
+                    continue;
+                }
+                $addSeed($ip, [
+                    'name' => (string)($h['name'] ?? ''),
+                    'mac' => (string)($h['mac'] ?? ''),
+                    'source' => 'dhcp',
+                    'owner' => (int)($n['discovered_by'] ?? 0),
+                ]);
+            }
+            if (($n['kind'] ?? '') === 'server') {
+                foreach (($n['neighbors'] ?? []) as $nb) {
+                    if (!is_array($nb)) {
+                        continue;
+                    }
+                    $ip = topo_any_ip((string)($nb['ip'] ?? ''));
+                    if (!$ip) {
+                        continue;
+                    }
+                    $addSeed($ip, [
+                        'name' => '',
+                        'mac' => (string)($nb['mac'] ?? ''),
+                        'source' => 'arp',
+                        'owner' => (int)($n['raw_id'] ?? 0),
+                        'iface' => (string)($nb['iface'] ?? ''),
+                        'timestamp' => (string)($nb['timestamp'] ?? ''),
+                    ]);
+                }
+            }
+        }
+        foreach ($clientSeeds as $ip => $seed) {
+            if (!empty($ipIndex[$ip]) || !topo_private((string)$ip)) {
+                continue;
+            }
+            $cid = 'client-' . substr(md5((string)$ip), 0, 10);
+            $seenAt = !empty($seed['timestamp']) ? (int)strtotime((string)$seed['timestamp']) : 0;
+            $online = ($seed['source'] ?? '') === 'dhcp' || $seenAt === 0 || (time() - $seenAt) < 1800;
+            $name = trim((string)($seed['name'] ?? ''));
+            $addNode([
+                'id' => $cid,
+                'kind' => 'client',
+                'vendor' => 'generic',
+                'name' => $name !== '' ? $name : (string)$ip,
+                'host' => (string)$ip,
+                'mac' => (string)($seed['mac'] ?? ''),
+                'status' => $online ? 'online' : 'offline',
+                'subnet' => topo_cidr((string)$ip),
+                'discovered_by' => (int)($seed['owner'] ?? 0),
+                'client_source' => (string)($seed['source'] ?? 'arp'),
+                'client_iface' => (string)($seed['iface'] ?? ''),
+                'last_seen' => $seed['timestamp'] ?? null,
+                'detail' => ($seed['source'] ?? '') === 'dhcp' ? 'DHCP-клиент' : 'ARP-сосед',
+            ]);
+            $ipIndex[$ip][] = $cid;
         }
     }
 
@@ -655,10 +910,13 @@ try {
         if (!$wanIp) {
             continue;
         }
-        $addLink($uplink, $dev['id'], $label, $kind);
+        $addLink($uplink, $dev['id'], $label, $kind, [
+            'source' => $kind === 'wan' ? 'uplink' : 'wan-link',
+            'via' => 'wan',
+        ]);
     }
 
-    // Связи между устройствами по данным CDP (CISCO-CDP-MIB)
+    // Связи между устройствами по данным CDP (CISCO-CDP-MIB) и LLDP (IEEE 802.1AB)
     $nameIndex = [];
     foreach ($graph as $nid => $n) {
         $nm = strtolower(trim((string)($n['name'] ?? '')));
@@ -693,15 +951,26 @@ try {
             $lp = trim((string)($nb['local_port'] ?? ''));
             $rp = trim((string)($nb['device_port'] ?? ''));
             $traffic = 0;
+            $speedMbps = 0;
             if ($lp !== '' && isset($portMap[strtolower($lp)])) {
                 $pp = $portMap[strtolower($lp)];
                 $traffic = (int)($pp['rx_bps'] ?? 0) + (int)($pp['tx_bps'] ?? 0);
+                $speedMbps = (int)($pp['speed'] ?? 0);
             }
             $label = ($lp !== '' ? $lp : 'CDP') . ($rp !== '' ? ' ↔ ' . $rp : '');
             if ($traffic > 0) {
                 $label .= ' · ' . topo_fmt_bps($traffic);
             }
-            $addLink($nid, $pid, $label, 'lan', ['busy' => $traffic > 0, 'traffic' => $traffic]);
+            $source = strtolower(trim((string)($n['ssdp_st'] ?? ''))) === 'lldp' ? 'lldp' : 'cdp';
+            $addLink($nid, $pid, $label, 'lan', [
+                'busy' => $traffic > 0,
+                'traffic' => $traffic,
+                'source' => $source,
+                'via' => $source,
+                'from_port' => $lp,
+                'to_port' => $rp,
+                'speed_mbps' => $speedMbps,
+            ]);
         }
     }
 
@@ -723,7 +992,11 @@ try {
                 foreach (($rn['ips'] ?? []) as $dip) {
                     $d = topo_any_ip((string)($dip['ip'] ?? ''));
                     if ($d && topo_same_subnet($lip, $d, $lmask)) {
-                        $addLink($rid, $sid, 'LAN ' . $d, 'lan');
+                        $addLink($rid, $sid, 'LAN ' . $d, 'lan', [
+                            'source' => 'subnet',
+                            'via' => 'lan',
+                            'remote_ip' => $d,
+                        ]);
                         continue 3;
                     }
                 }
@@ -732,7 +1005,7 @@ try {
     }
 
     foreach ($graph as $dev) {
-        if (!in_array($dev['kind'] ?? '', ['device', 'switch', 'ap'], true) && empty($dev['is_igd'])) {
+        if (!in_array($dev['kind'] ?? '', ['device', 'switch', 'ap', 'client'], true) && empty($dev['is_igd'])) {
             continue;
         }
         if (($dev['kind'] ?? '') === 'router' || ($dev['kind'] ?? '') === 'core' || !empty($dev['is_igd'])) {
@@ -741,12 +1014,20 @@ try {
         if (isset($parentOf[$dev['id']])) {
             continue;
         }
+        $isClient = ($dev['kind'] ?? '') === 'client';
+        $clientSource = (string)($dev['client_source'] ?? 'arp');
         $host = $dev['host'] ?? '';
         $attached = false;
         if ($host) {
             foreach ($igd as $router) {
                 if (!empty($router['host']) && topo_same_subnet((string)$host, (string)$router['host'])) {
-                    $addLink($router['id'], $dev['id'], $dev['subnet'] ?: 'LAN', 'lan');
+                    $label = $isClient
+                        ? ($clientSource === 'dhcp' ? 'DHCP' : 'ARP') . ' ' . $host
+                        : ($dev['subnet'] ?: 'LAN');
+                    $addLink($router['id'], $dev['id'], $label, 'lan', [
+                        'source' => $isClient ? $clientSource : 'subnet',
+                        'via' => $isClient ? ($clientSource === 'dhcp' ? 'dhcp' : 'arp') : 'lan',
+                    ]);
                     $attached = true;
                     break;
                 }
@@ -755,7 +1036,10 @@ try {
         if (!$attached && !empty($dev['discovered_by'])) {
             $ownerId = 'node-' . (int)$dev['discovered_by'];
             if (isset($graph[$ownerId])) {
-                $addLink($ownerId, $dev['id'], 'SSDP', 'lan');
+                $addLink($ownerId, $dev['id'], $isClient ? ($clientSource === 'dhcp' ? 'DHCP' : 'ARP') : 'SSDP', 'lan', [
+                    'source' => $isClient ? $clientSource : 'upnp',
+                    'via' => $isClient ? 'owner' : 'ssdp',
+                ]);
             }
         }
     }
@@ -771,8 +1055,9 @@ try {
                 $candidates = array_merge($candidates, $ipIndex[$ip]);
             }
         }
-        foreach ($node['neighbors'] ?? [] as $nip) {
-            $ip = topo_any_ip((string)$nip);
+        foreach ($node['neighbors'] ?? [] as $nb) {
+            $nip = is_array($nb) ? (string)($nb['ip'] ?? '') : (string)$nb;
+            $ip = topo_any_ip($nip);
             if ($ip && !empty($ipIndex[$ip])) {
                 $candidates = array_merge($candidates, $ipIndex[$ip]);
             }
@@ -781,10 +1066,14 @@ try {
         $parent = topo_best_parent($candidates, $graph);
         $label = 'lan';
         $kind = 'lan';
+        $source = 'gateway';
         if ($parent && (($node['gateway'] ?? '') !== '' || ($node['gateway6'] ?? '') !== '')) {
             $g4 = $node['gateway'] ?? '';
             $g6 = $node['gateway6'] ?? '';
             $label = 'gw ' . ($g4 ?: $g6);
+        } elseif ($parent) {
+            $source = 'neighbor';
+            $label = $node['subnet'] ?: 'lan';
         }
         if (!$parent) {
             foreach ($node['lan_ips'] ?? [] as $lan) {
@@ -792,6 +1081,7 @@ try {
                 if ($ip && !empty($dhcpIndex[$ip])) {
                     $parent = $dhcpIndex[$ip];
                     $label = 'DHCP ' . $ip;
+                    $source = 'dhcp';
                     break;
                 }
             }
@@ -801,13 +1091,14 @@ try {
             if ($switchId) {
                 $parent = $switchId;
                 $label = ($node['subnet'] ?: 'access') . ' · L2';
+                $source = 'l2';
             }
-            $addLink($parent, $node['id'], $label, $kind);
+            $addLink($parent, $node['id'], $label, $kind, ['source' => $source, 'via' => $label]);
             continue;
         }
         $host = topo_ip((string)($node['host'] ?? ''));
         if ($host && !topo_private($host)) {
-            $addLink('wan', $node['id'], $host, 'wan');
+            $addLink('wan', $node['id'], $host, 'wan', ['source' => 'wan', 'via' => 'wan']);
         }
     }
 
@@ -818,7 +1109,7 @@ try {
         if (($node['kind'] ?? '') === 'server') {
             $host = topo_ip((string)($node['host'] ?? ''));
             if ($host && !topo_private($host)) {
-                $addLink('wan', $node['id'], $host, 'wan');
+                $addLink('wan', $node['id'], $host, 'wan', ['source' => 'wan', 'via' => 'wan']);
             }
         }
     }
@@ -837,12 +1128,21 @@ try {
         $busy = $online && ($linkTraffic > 0 || topo_node_busy($a) || topo_node_busy($b));
         $link['busy'] = $busy;
         $link['activity'] = !$online ? 'down' : ($busy ? 'busy' : 'idle');
+        $link['source'] = $link['source'] ?? ($link['kind'] === 'wan' ? 'wan' : 'lan');
+        $speedMbps = (int)($link['speed_mbps'] ?? 0);
+        $link['speed_bps'] = $speedMbps > 0 ? $speedMbps * 1000000 : 0;
+        $link['utilization'] = ($link['speed_bps'] > 0 && $linkTraffic > 0)
+            ? min(100, round($linkTraffic / $link['speed_bps'] * 100, 1))
+            : null;
     }
     unset($link);
 
     echo json_encode([
         'nodes' => array_values($graph),
         'links' => $links,
+        'layout' => topo_layout_load($pdo),
+        'generated_at' => time(),
+        'clients' => $includeClients,
     ], JSON_UNESCAPED_UNICODE);
 } catch (Throwable $e) {
     json_exception($e);
