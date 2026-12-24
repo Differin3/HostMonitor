@@ -338,6 +338,46 @@ function topo_unique_switch(array $graph, array $hostNode, string $parentId): ?s
     return null;
 }
 
+function topo_vpn_label(string $type): string
+{
+    switch (strtolower(trim($type))) {
+        case 'wireguard':
+            return 'WireGuard';
+        case 'amneziawg':
+            return 'AmneziaWG';
+        case 'tun':
+            return 'tun/tap';
+        case 'ppp':
+            return 'PPP';
+        case 'ipsec':
+            return 'IPsec';
+        case 'gre':
+            return 'GRE';
+        default:
+            return $type !== '' ? strtoupper($type) : 'VPN';
+    }
+}
+
+function topo_endpoint_host(string $endpoint): string
+{
+    $endpoint = trim($endpoint);
+    if ($endpoint === '') {
+        return '';
+    }
+    if ($endpoint[0] === '[') {
+        $close = strpos($endpoint, ']');
+        $host = $close !== false ? substr($endpoint, 1, $close - 1) : $endpoint;
+    } else {
+        $parts = explode(':', $endpoint);
+        $host = $parts[0] ?? '';
+    }
+    $host = strtolower(trim($host));
+    if ($host === '') {
+        return '';
+    }
+    return topo_ip($host) ?: topo_ip6($host) ?: (preg_match('/^[a-z0-9._-]+$/i', $host) ? $host : '');
+}
+
 function topo_layout_load(PDO $pdo): array
 {
     try {
@@ -617,6 +657,11 @@ try {
             return;
         }
         $key = $from < $to ? "$from|$to" : "$to|$from";
+        // VPN-туннель может идти между теми же узлами, что и LAN-связь —
+        // это отдельная линия, не даём дедупликации её потерять.
+        if ($kind === 'vpn') {
+            $key .= '|vpn';
+        }
         if (isset($seenLink[$key])) {
             return;
         }
@@ -656,6 +701,17 @@ try {
         $rxBytes = 0;
         $txBytes = 0;
         foreach ($ifacesByNode[(int)$n['id']] ?? [] as $iface) {
+            if (!empty($iface['vpn_type'])) {
+                // VPN-интерфейс не считается LAN-адресом: для него строим
+                // отдельные узлы/связи туннелей ниже.
+                $st = strtolower((string)($iface['status'] ?? ''));
+                if ($st === 'up' || $st === '1') {
+                    $ifacesUp++;
+                }
+                $rxBytes += (int)($iface['rx_bytes'] ?? 0);
+                $txBytes += (int)($iface['tx_bytes'] ?? 0);
+                continue;
+            }
             if (topo_skip_iface((string)$iface['name'])) {
                 continue;
             }
@@ -916,6 +972,145 @@ try {
                 'detail' => $detail,
             ]);
             $ipIndex[$ip][] = $cid;
+        }
+    }
+
+    // VPN-туннели: интерфейсы wg/awg/tun/... и пиры WireGuard/AmneziaWG.
+    $vpnNodes = [];
+    foreach ($ifacesByNode as $nodeId => $ifaceRows) {
+        $ownerId = 'node-' . (int)$nodeId;
+        if (!isset($graph[$ownerId])) {
+            continue;
+        }
+        $ownerRaw = (int)$nodeId;
+        foreach ($ifaceRows as $iface) {
+            $vpnType = (string)($iface['vpn_type'] ?? '');
+            if ($vpnType === '') {
+                continue;
+            }
+            $ifaceName = trim((string)($iface['name'] ?? 'vpn'));
+            $ifaceUp = in_array(strtolower((string)($iface['status'] ?? '')), ['up', '1', 'true'], true);
+            $ifaceLabel = topo_vpn_label($vpnType);
+            $peers = $iface['vpn_peers'] ?? null;
+            if (is_string($peers) && $peers !== '') {
+                $decoded = json_decode($peers, true);
+                $peers = is_array($decoded) ? $decoded : [];
+            }
+            if (!is_array($peers)) {
+                $peers = [];
+            }
+
+            if (!$peers) {
+                $key = 'iface:' . $ownerId . ':' . $ifaceName;
+                if (!isset($vpnNodes[$key])) {
+                    $vid = 'vpn-' . substr(md5($key), 0, 10);
+                    $vpnNodes[$key] = $vid;
+                    $addNode([
+                        'id' => $vid,
+                        'kind' => 'vpn',
+                        'vendor' => 'generic',
+                        'name' => $ifaceName,
+                        'host' => topo_ip((string)($iface['ip'] ?? '')) ?: '',
+                        'status' => $ifaceUp ? 'online' : 'offline',
+                        'subnet' => '',
+                        'discovered_by' => $ownerRaw,
+                        'vpn_type' => $vpnType,
+                        'vpn_iface' => $ifaceName,
+                        'endpoint' => '',
+                        'allowed_ips' => '',
+                        'detail' => $ifaceLabel . ' · ' . $ifaceName,
+                        'last_seen' => null,
+                        'rx_bytes' => (int)($iface['rx_bytes'] ?? 0),
+                        'tx_bytes' => (int)($iface['tx_bytes'] ?? 0),
+                    ]);
+                }
+                $addLink($ownerId, $vpnNodes[$key], $ifaceLabel, 'vpn', [
+                    'source' => 'vpn',
+                    'via' => $ifaceLabel,
+                    'vpn_type' => $vpnType,
+                    'iface' => $ifaceName,
+                    'traffic' => 0,
+                ]);
+                continue;
+            }
+
+            foreach ($peers as $peer) {
+                if (!is_array($peer)) {
+                    continue;
+                }
+                $peerType = (string)($peer['type'] ?? $vpnType);
+                $peerLabel = topo_vpn_label($peerType);
+                $endpoint = trim((string)($peer['endpoint'] ?? ''));
+                $endpointHost = topo_endpoint_host($endpoint);
+                $allowed = trim((string)($peer['allowed_ips'] ?? ''));
+                $handshake = (int)($peer['latest_handshake'] ?? 0);
+                $keepalive = (int)($peer['persistent_keepalive'] ?? 0);
+                $rx = (int)($peer['rx_bytes'] ?? 0);
+                $tx = (int)($peer['tx_bytes'] ?? 0);
+                $online = $ifaceUp && (
+                    ($handshake > 0 && (time() - $handshake) < 600)
+                    || $keepalive > 0
+                    || ($rx + $tx) > 0
+                );
+
+                $target = null;
+                if ($endpointHost !== '' && !empty($ipIndex[$endpointHost])) {
+                    foreach ($ipIndex[$endpointHost] as $cand) {
+                        if ($cand !== $ownerId && !in_array($graph[$cand]['kind'] ?? '', ['vpn', 'client'], true)) {
+                            $target = $cand;
+                            break;
+                        }
+                    }
+                }
+                if (!$target) {
+                    $key = 'peer:' . $endpointHost . '|' . $allowed;
+                    if ($endpointHost === '' && $allowed === '') {
+                        $key = 'peer:' . $ownerId . ':' . $ifaceName . ':' . md5((string)json_encode($peer));
+                    }
+                    if (!isset($vpnNodes[$key])) {
+                        $vid = 'vpn-' . substr(md5($key), 0, 10);
+                        $vpnNodes[$key] = $vid;
+                        $allowedFirst = trim((string)explode(',', $allowed)[0]);
+                        $name = $endpointHost !== '' ? $endpointHost : ($allowedFirst !== '' ? $allowedFirst : ('peer ' . $ifaceName));
+                        $addNode([
+                            'id' => $vid,
+                            'kind' => 'vpn',
+                            'vendor' => 'generic',
+                            'name' => $name,
+                            'host' => $endpointHost,
+                            'status' => $online ? 'online' : 'offline',
+                            'subnet' => '',
+                            'discovered_by' => $ownerRaw,
+                            'vpn_type' => $peerType,
+                            'vpn_iface' => $ifaceName,
+                            'endpoint' => $endpoint,
+                            'allowed_ips' => $allowed,
+                            'latest_handshake' => $handshake,
+                            'keepalive' => $keepalive,
+                            'rx_bytes' => $rx,
+                            'tx_bytes' => $tx,
+                            'last_seen' => $handshake > 0 ? date('Y-m-d H:i:s', $handshake) : null,
+                            'detail' => $peerLabel . ' peer · ' . $ifaceName,
+                            'network_in' => 0,
+                            'network_out' => 0,
+                        ]);
+                    } elseif ($online) {
+                        $graph[$vpnNodes[$key]]['status'] = 'online';
+                        $graph[$vpnNodes[$key]]['last_seen'] = $handshake > 0 ? date('Y-m-d H:i:s', $handshake) : ($graph[$vpnNodes[$key]]['last_seen'] ?? null);
+                    }
+                    $target = $vpnNodes[$key];
+                }
+                $addLink($ownerId, $target, $peerLabel, 'vpn', [
+                    'source' => 'vpn',
+                    'via' => $peerLabel,
+                    'vpn_type' => $peerType,
+                    'iface' => $ifaceName,
+                    'endpoint' => $endpoint,
+                    'allowed_ips' => $allowed,
+                    'latest_handshake' => $handshake,
+                    'traffic' => 0,
+                ]);
+            }
         }
     }
 

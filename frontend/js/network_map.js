@@ -8,7 +8,7 @@ const PREF_KEY = 'hostmonitor.netmap.prefs';
 const SNAP_KEY = 'hostmonitor.netmap.snapshots';
 
 const loadPrefs = () => {
-    const defaults = { showLabels: false, colorMode: 'type', groupMode: 'none', showClients: false, showArp: false };
+    const defaults = { showLabels: false, colorMode: 'type', groupMode: 'none', showClients: false, showArp: false, showVpn: true };
     try {
         return { ...defaults, ...(JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}) };
     } catch (e) {
@@ -85,6 +85,7 @@ const els = {
     groupMode: document.getElementById('netmap-group-mode'),
     showClients: document.getElementById('netmap-show-clients'),
     showArp: document.getElementById('netmap-show-arp'),
+    showVpn: document.getElementById('netmap-show-vpn'),
     showLabels: document.getElementById('netmap-show-labels'),
     snapshotBtn: document.getElementById('netmap-snapshot'),
     snapshotsOpen: document.getElementById('netmap-snapshots-open'),
@@ -123,6 +124,7 @@ const iconFor = (node) => {
     if (node.kind === 'printer') return 'printer';
     if (node.kind === 'media') return 'tv';
     if (node.kind === 'client') return 'user';
+    if (node.kind === 'vpn') return 'shield';
     const key = `${node.name || ''} ${node.host || ''} ${node.manufacturer || ''} ${node.device_type || ''}`.toLowerCase();
     if (/printer/.test(key)) return 'printer';
     if (/media|renderer|\btv\b|dlna/.test(key)) return 'tv';
@@ -158,8 +160,14 @@ const vendorLabelOf = (node) => {
 const KIND_COLOR = {
     wan: '#93c5fd', core: '#c4b5fd', router: '#38bdf8', switch: '#94a3b8', ap: '#2dd4bf',
     device: '#a78bfa', printer: '#fbbf24', media: '#f472b6', server: '#e2e8f0',
-    client: '#86efac', subnet: '#60a5fa',
+    client: '#86efac', subnet: '#60a5fa', vpn: '#c084fc',
 };
+
+const VPN_LABEL = {
+    wireguard: 'WireGuard', amneziawg: 'AmneziaWG', tun: 'tun/tap', ppp: 'PPP',
+    ipsec: 'IPsec', gre: 'GRE',
+};
+const vpnLabelOf = (type) => VPN_LABEL[String(type || '').toLowerCase()] || (type ? String(type).toUpperCase() : 'VPN');
 const PALETTE = ['#60a5fa', '#34d399', '#fbbf24', '#f472b6', '#a78bfa', '#2dd4bf', '#fb923c', '#93c5fd', '#f87171'];
 
 const hashColor = (value) => {
@@ -178,7 +186,8 @@ const kindLabelOf = (node) => ({
     device: 'UPnP-устройство',
     subnet: 'Сегмент LAN',
     server: 'Сервер / агент',
-    client: 'DHCP/ARP-клиент',
+    client: 'DHCP/ARP-сосед',
+    vpn: 'VPN-туннель',
 }[node?.kind] || node?.kind || 'Узел');
 
 const loadStyle = (node) => Math.max(Number(node?.cpu_usage) || 0, Number(node?.memory_usage) || 0, Number(node?.disk_usage) || 0);
@@ -273,7 +282,8 @@ const formatTime = (value) => {
 const linkKeyOf = (link) => {
     const a = String(link.from);
     const b = String(link.to);
-    return a < b ? `${a}|${b}` : `${b}|${a}`;
+    const base = a < b ? `${a}|${b}` : `${b}|${a}`;
+    return `${base}|${link.kind || 'lan'}`;
 };
 
 const apiJson = async (url, options = {}) => {
@@ -295,6 +305,7 @@ const nodeSearchText = (node) => {
     const parts = [
         node.name, node.host, node.wan_ip, node.subnet, node.mac, node.detail,
         node.manufacturer, node.model_name, node.model_number, node.ipv6, node.provider_name, node.country,
+        node.vpn_type, node.vpn_iface, node.endpoint, node.allowed_ips,
         ...(node.lan_ips || []).map((l) => l.ip),
         ...(node.ips || []).map((l) => (typeof l === 'string' ? l : l?.ip)),
     ];
@@ -348,6 +359,7 @@ const passesFilters = (node, ignoreCollapsed = false) => {
         if (source === 'dhcp' && !state.prefs.showClients) return false;
         if (source === 'arp' && !state.prefs.showArp) return false;
     }
+    if (node.kind === 'vpn' && !state.prefs.showVpn) return false;
     const f = state.filters;
     if (f.status === 'online' && !nodeIsOnline(node)) return false;
     if (f.status === 'offline' && (nodeIsOnline(node) || node.status === 'seen')) return false;
@@ -558,6 +570,12 @@ const renderSelected = (node) => {
             ${kvRow('WAN link', node.wan_link || node.connection_status)}
             ${kvRow('Порты up', node.ports_up)}
             ${kvRow('Интерфейсы up', node.ifaces_up)}
+            ${kvRow('VPN', node.vpn_type ? vpnLabelOf(node.vpn_type) : '')}
+            ${kvRow('VPN iface', node.vpn_iface)}
+            ${kvRow('Endpoint', node.endpoint)}
+            ${kvRow('Allowed IPs', node.allowed_ips)}
+            ${kvRow('Handshake', node.vpn_type && node.last_seen ? formatTime(node.last_seen) : '')}
+            ${node.vpn_type && (Number(node.rx_bytes) || Number(node.tx_bytes)) ? kvRow('VPN трафик', `${formatBytes(node.rx_bytes)} RX · ${formatBytes(node.tx_bytes)} TX`) : ''}
             ${kvRow('Port mapping', node.mapping_count)}
             ${kvRow('IGD', node.is_igd ? 'да' : '')}
             ${kvRow('Wi‑Fi', wlan)}
@@ -587,7 +605,7 @@ const renderSelected = (node) => {
 const SOURCE_LABEL = {
     cdp: 'CDP', lldp: 'LLDP', upnp: 'UPnP/SSDP', subnet: 'Подсеть', gateway: 'Шлюз',
     neighbor: 'Сосед (ARP)', dhcp: 'DHCP', arp: 'ARP', l2: 'L2-коммутатор',
-    wan: 'WAN', uplink: 'Аплинк', 'wan-link': 'WAN-линк', lan: 'LAN',
+    wan: 'WAN', uplink: 'Аплинк', 'wan-link': 'WAN-линк', lan: 'LAN', vpn: 'VPN-туннель',
 };
 
 const renderLinkDetails = (link) => {
@@ -657,7 +675,7 @@ const collectAlerts = (nodes) => {
     const levels = new Map();
     const list = [];
     (nodes || []).forEach((node) => {
-        if (node.id === 'wan' || node.kind === 'subnet' || node.kind === 'client') return;
+        if (node.id === 'wan' || node.kind === 'subnet' || node.kind === 'client' || node.kind === 'vpn') return;
         const items = [];
         if (!nodeIsOnline(node)) {
             items.push({ level: 'crit', text: 'Не в сети' });
@@ -695,7 +713,7 @@ const renderAlerts = () => {
 
 const renderStats = (nodes) => {
     if (!els.stats) return;
-    const real = (nodes || []).filter((n) => n.id !== 'wan' && n.kind !== 'subnet' && n.kind !== 'client');
+    const real = (nodes || []).filter((n) => n.id !== 'wan' && n.kind !== 'subnet' && n.kind !== 'client' && n.kind !== 'vpn');
     const online = real.filter(nodeIsOnline).length;
     const index = byId();
     const busy = state.links.filter((link) => {
@@ -706,10 +724,12 @@ const renderStats = (nodes) => {
     const clients = (nodes || []).filter((n) => n.kind === 'client');
     const dhcp = clients.filter((n) => n.client_source === 'dhcp').length;
     const arp = clients.length - dhcp;
+    const vpn = (nodes || []).filter((n) => n.kind === 'vpn').length;
     els.stats.innerHTML = `
         <span><b>${online}</b> online</span>
         <span><b>${Math.max(real.length - online, 0)}</b> offline</span>
         <span><b>${busy}</b> активных линий</span>
+        ${vpn && state.prefs.showVpn ? `<span title="VPN-туннели и пиры"><b>${vpn}</b> VPN</span>` : ''}
         ${clients.length ? `<span title="DHCP — из таблиц UPnP-шлюзов, ARP — соседи из ARP-таблиц (не мониторятся)"><b>${dhcp}</b> DHCP</span><span><b>${arp}</b> ARP</span>` : ''}
     `;
 };
@@ -1104,6 +1124,7 @@ const drawLinks = () => {
 
 const nodeBadgesHtml = (node) => {
     const badges = [];
+    if (node.kind === 'vpn') badges.push(`<span class="netmap-node-badge">${escape(vpnLabelOf(node.vpn_type))}</span>`);
     if (node.is_igd) badges.push('<span class="netmap-node-badge">IGD</span>');
     if (Number(node.mapping_count) > 0) badges.push(`<span class="netmap-node-badge">NAT ${Number(node.mapping_count)}</span>`);
     if (Array.isArray(node.wlan) && node.wlan.length) {
@@ -1766,6 +1787,7 @@ const syncControls = () => {
     if (els.groupMode) els.groupMode.value = state.prefs.groupMode;
     if (els.showClients) els.showClients.checked = !!state.prefs.showClients;
     if (els.showArp) els.showArp.checked = !!state.prefs.showArp;
+    if (els.showVpn) els.showVpn.checked = !!state.prefs.showVpn;
     if (els.showLabels) els.showLabels.checked = !!state.prefs.showLabels;
 };
 
@@ -1832,6 +1854,11 @@ const bindToolbar = () => {
     };
     els.showClients?.addEventListener('change', onClientToggle);
     els.showArp?.addEventListener('change', onClientToggle);
+    els.showVpn?.addEventListener('change', () => {
+        state.prefs.showVpn = !!els.showVpn?.checked;
+        savePrefs();
+        render();
+    });
     els.snapshotBtn?.addEventListener('click', takeSnapshot);
     els.snapshotsOpen?.addEventListener('click', openSnapshots);
     els.snapshotsClose?.addEventListener('click', closeSnapshots);

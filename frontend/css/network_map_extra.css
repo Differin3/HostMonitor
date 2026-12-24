@@ -262,6 +262,21 @@
 .netmap-link.load-mid { stroke: #fbbf24; stroke-width: 3.6; }
 .netmap-link.load-high { stroke: #f87171; stroke-width: 4.4; filter: drop-shadow(0 0 6px rgba(248, 113, 113, 0.55)); }
 
+.netmap-link.vpn {
+    stroke: #a78bfa;
+    stroke-width: 3;
+    stroke-dasharray: 8 5;
+    filter: drop-shadow(0 0 5px rgba(167, 139, 250, 0.45));
+}
+
+.netmap-link.vpn.offline {
+    opacity: 0.5;
+}
+
+.netmap-link.vpn.active {
+    stroke: #c4b5fd;
+}
+
 .netmap-link.route {
     stroke: #f59e0b !important;
     stroke-width: 4.6 !important;

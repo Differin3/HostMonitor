@@ -43,6 +43,7 @@ render_layout_start(
             <option value="printer">Принтеры</option>
             <option value="media">Медиа</option>
             <option value="client">Клиенты</option>
+            <option value="vpn">VPN-туннели</option>
         </select>
         <button type="button" class="netmap-tb-btn" id="netmap-toolbar-toggle" title="Дополнительные фильтры и экспорт" aria-expanded="false">
             <i data-lucide="sliders-horizontal"></i>
@@ -70,6 +71,9 @@ render_layout_start(
         </label>
         <label class="netmap-check netmap-tb-more" title="Показать соседей из ARP-таблиц агентов (не мониторятся)">
             <input type="checkbox" id="netmap-show-arp"> ARP
+        </label>
+        <label class="netmap-check netmap-tb-more" title="Показать VPN-туннели (WireGuard / AmneziaWG / tun)">
+            <input type="checkbox" id="netmap-show-vpn"> VPN
         </label>
         <label class="netmap-check netmap-tb-more" title="Показывать подписи всех связей">
             <input type="checkbox" id="netmap-show-labels"> Подписи

@@ -37,6 +37,8 @@ function ensure_network_interfaces_table(PDO $pdo): void
         speed INT DEFAULT 0,
         rx_bytes BIGINT DEFAULT 0,
         tx_bytes BIGINT DEFAULT 0,
+        vpn_type VARCHAR(32) DEFAULT NULL,
+        vpn_peers TEXT DEFAULT NULL,
         timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_node_id (node_id),
         INDEX idx_timestamp (timestamp)
@@ -46,6 +48,8 @@ function ensure_network_interfaces_table(PDO $pdo): void
         'ALTER TABLE network_interfaces ADD COLUMN ipv6 VARCHAR(45) DEFAULT NULL AFTER ip',
         'ALTER TABLE network_interfaces ADD COLUMN ipv6_netmask VARCHAR(45) DEFAULT NULL AFTER netmask',
         'ALTER TABLE network_interfaces ADD COLUMN gateway6 VARCHAR(45) DEFAULT NULL AFTER gateway',
+        'ALTER TABLE network_interfaces ADD COLUMN vpn_type VARCHAR(32) DEFAULT NULL AFTER tx_bytes',
+        'ALTER TABLE network_interfaces ADD COLUMN vpn_peers TEXT DEFAULT NULL AFTER vpn_type',
     ] as $sql) {
         try {
             $pdo->exec($sql);
@@ -76,6 +80,29 @@ function ensure_network_interfaces_mac_column(PDO $pdo): void
     }
 }
 
+function ensure_network_interfaces_vpn_columns(PDO $pdo): void
+{
+    if (function_exists('schema_marker_fresh') && schema_marker_fresh('network_interfaces_vpn')) {
+        return;
+    }
+    if (function_exists('schema_short_lock')) {
+        schema_short_lock($pdo);
+    }
+    foreach ([
+        'ALTER TABLE network_interfaces ADD COLUMN vpn_type VARCHAR(32) DEFAULT NULL AFTER tx_bytes',
+        'ALTER TABLE network_interfaces ADD COLUMN vpn_peers TEXT DEFAULT NULL AFTER vpn_type',
+    ] as $sql) {
+        try {
+            $pdo->exec($sql);
+        } catch (Exception $e) {
+            // Колонка уже есть.
+        }
+    }
+    if (function_exists('schema_marker_touch')) {
+        schema_marker_touch('network_interfaces_vpn');
+    }
+}
+
 function ensure_network_neighbors_table(PDO $pdo): void
 {
     $pdo->exec("CREATE TABLE IF NOT EXISTS network_neighbors (
@@ -102,6 +129,7 @@ try {
             try {
                 ensure_network_interfaces_table($pdo);
                 ensure_network_interfaces_mac_column($pdo);
+                ensure_network_interfaces_vpn_columns($pdo);
             } catch (Exception $e) {
                 app_log_warning("Error creating network_interfaces table: " . $e->getMessage());
             }
@@ -282,6 +310,7 @@ try {
             try {
                 ensure_network_interfaces_table($pdo);
                 ensure_network_interfaces_mac_column($pdo);
+                ensure_network_interfaces_vpn_columns($pdo);
             } catch (Exception $e) {
                 app_log_warning("Error creating network_interfaces table: " . $e->getMessage());
             }
@@ -292,8 +321,12 @@ try {
             $deleteStmt->execute([$nodeId]);
 
             if (count($interfaces) > 0) {
-                $stmt = $pdo->prepare("INSERT INTO network_interfaces (node_id, name, mac, ip, ipv6, netmask, ipv6_netmask, gateway, gateway6, status, speed, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt = $pdo->prepare("INSERT INTO network_interfaces (node_id, name, mac, ip, ipv6, netmask, ipv6_netmask, gateway, gateway6, status, speed, rx_bytes, tx_bytes, vpn_type, vpn_peers) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                 foreach ($interfaces as $iface) {
+                    $vpnType = isset($iface['vpn_type']) && $iface['vpn_type'] !== '' ? (string)$iface['vpn_type'] : null;
+                    $vpnPeers = isset($iface['vpn_peers']) && is_array($iface['vpn_peers'])
+                        ? json_encode($iface['vpn_peers'], JSON_UNESCAPED_UNICODE)
+                        : null;
                     $stmt->execute([
                         $nodeId,
                         $iface['name'] ?? 'unknown',
@@ -307,7 +340,9 @@ try {
                         $iface['status'] ?? 'unknown',
                         $iface['speed'] ?? 0,
                         $iface['rx_bytes'] ?? 0,
-                        $iface['tx_bytes'] ?? 0
+                        $iface['tx_bytes'] ?? 0,
+                        $vpnType !== null ? mb_substr($vpnType, 0, 32) : null,
+                        $vpnPeers,
                     ]);
                 }
             }

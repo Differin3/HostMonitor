@@ -637,6 +637,8 @@ CREATE TABLE IF NOT EXISTS network_interfaces (
     speed INT DEFAULT 0,
     rx_bytes BIGINT DEFAULT 0,
     tx_bytes BIGINT DEFAULT 0,
+    vpn_type VARCHAR(32) DEFAULT NULL,
+    vpn_peers TEXT DEFAULT NULL,
     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
     INDEX idx_node_id (node_id),

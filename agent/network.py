@@ -6,6 +6,7 @@ import socket  # IP шлюза из /proc/net/route
 import struct  # разбор little-endian gateway
 import subprocess  # внешние команды
 import time  # таймеры
+from typing import Any, Dict, List
 try:
     from .runtime import _log, _get_verify, _request_with_retry
 except ImportError:
@@ -15,6 +16,74 @@ try:
     from . import lldp_discovery as lldp_mod
 except ImportError:
     import lldp_discovery as lldp_mod
+
+
+def _vpn_iface_type(name: str) -> str:
+    """Тип VPN-интерфейса по имени (или пустая строка для обычного)."""
+    n = (name or '').strip().lower()
+    if re.match(r'^wg\d*$', n):
+        return 'wireguard'
+    if re.match(r'^awg\d*$', n):
+        return 'amneziawg'
+    if re.match(r'^(tun|tap)\d*$', n):
+        return 'tun'
+    if re.match(r'^ppp\d*$', n):
+        return 'ppp'
+    if re.match(r'^(ipsec|xfrm)\d*$', n):
+        return 'ipsec'
+    if re.match(r'^(gre|gretap|vti|sit|ipip)\d*$', n):
+        return 'gre'
+    return ''
+
+
+def _vpn_peers_map() -> Dict[str, List[Dict[str, Any]]]:
+    """Пиры WireGuard/AmneziaWG: `wg(8) show all dump` без секретов.
+
+    Приватные ключи из первой строки дампа не сохраняем — только публичный
+    идентификатор пира, endpoint, allowed-ips и счётчики.
+    """
+    peers: Dict[str, List[Dict[str, Any]]] = {}
+    for tool, vtype in (('wg', 'wireguard'), ('awg', 'amneziawg')):
+        try:
+            res = subprocess.run(
+                [tool, 'show', 'all', 'dump'],
+                capture_output=True, text=True, timeout=2, check=False,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            continue
+        if res.returncode != 0:
+            continue
+
+        def _int(value: str) -> int:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return 0
+
+        for line in (res.stdout or '').splitlines():
+            parts = line.split()
+            # Строка пира: iface pubkey psk endpoint allowed-ips handshake rx tx keepalive
+            if len(parts) < 9:
+                continue
+            iface = parts[0].strip()
+            if not iface:
+                continue
+            endpoint = parts[3].strip()
+            if endpoint in ('', '(none)'):
+                endpoint = ''
+            allowed = parts[4].strip()
+            if allowed == '(none)':
+                allowed = ''
+            peers.setdefault(iface, []).append({
+                'type': vtype,
+                'endpoint': endpoint,
+                'allowed_ips': allowed,
+                'latest_handshake': _int(parts[5]),
+                'rx_bytes': _int(parts[6]),
+                'tx_bytes': _int(parts[7]),
+                'persistent_keepalive': _int(parts[8]),
+            })
+    return peers
 
 
 class NetworkMixin:
@@ -234,9 +303,12 @@ class NetworkMixin:
             net_if_stats = psutil.net_if_stats()
             net_io_counters = psutil.net_io_counters(pernic=True)
             gateways4, gateways6 = self.collect_default_gateways()
+            vpn_names = [n for n in net_if_addrs.keys() if _vpn_iface_type(n)]
+            vpn_peers = _vpn_peers_map() if vpn_names else {}
 
             for interface_name, addrs in net_if_addrs.items():
-                if self._skip_virtual_iface(interface_name):
+                vpn_type = _vpn_iface_type(interface_name)
+                if not vpn_type and self._skip_virtual_iface(interface_name):
                     continue
 
                 stats = net_if_stats.get(interface_name)
@@ -260,7 +332,7 @@ class NetworkMixin:
                             ipv6 = self._normalize_ipv6(addr.address)
                             ipv6_netmask = addr.netmask
 
-                interfaces.append({
+                iface_row = {
                     'name': interface_name,
                     'ip': ipv4 or 'N/A',
                     'ipv6': ipv6 or '',
@@ -273,7 +345,13 @@ class NetworkMixin:
                     'speed': stats.speed if stats else 0,
                     'rx_bytes': io_counters.bytes_recv if io_counters else 0,
                     'tx_bytes': io_counters.bytes_sent if io_counters else 0
-                })
+                }
+                if vpn_type:
+                    iface_row['vpn_type'] = vpn_type
+                    peers = vpn_peers.get(interface_name) or []
+                    if peers:
+                        iface_row['vpn_peers'] = peers
+                interfaces.append(iface_row)
         except Exception as e:
             _log(f"Error collecting network interfaces: {e}", level="error")
         return interfaces
