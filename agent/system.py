@@ -55,6 +55,13 @@ class SystemMixin:
             except OSError:
                 pass
 
+        # Windows: /etc/os-release и distro отсутствуют.
+        if sys.platform.startswith('win'):
+            info['os_name'] = 'windows'
+            info['os_family'] = 'windows'
+            info['os_version'] = _platform_mod.version() or ''
+            info['kernel'] = _platform_mod.release() or ''
+
         # FreeBSD
         if sys.platform.startswith('freebsd') or info['os_name'] == 'freebsd':
             info['is_freebsd'] = True

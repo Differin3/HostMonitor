@@ -288,6 +288,9 @@ class DockerMixin:
                                     'pid': pid,
                                     'process_name': process_name
                                 })
+        except FileNotFoundError:
+            # Windows / системы без ss и netstat: список портов просто пустой.
+            return ports
         except Exception as e:
             _log(f"Error collecting ports: {e}", level="error")
         return ports

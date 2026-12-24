@@ -6,6 +6,7 @@ import re  # разбор SSH-логов
 import socket  # IP шлюза из /proc/net/route
 import struct  # разбор little-endian gateway
 import subprocess  # внешние команды
+import sys  # определение Windows
 import time  # таймеры
 from typing import Any, Dict, List
 try:
@@ -238,6 +239,30 @@ class NetworkMixin:
         gateways4 = {}
         gateways6 = {}
 
+        # Windows: route print -4. Ключ — локальный IP интерфейса,
+        # потому что route не печатает имя интерфейса в этой таблице.
+        if sys.platform.startswith('win'):
+            try:
+                flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                result = subprocess.run(
+                    ['route', 'print', '-4', '0.0.0.0'],
+                    capture_output=True, text=True, timeout=3,
+                    creationflags=flags,
+                )
+                if result.returncode == 0:
+                    for line in (result.stdout or '').splitlines():
+                        fields = line.split()
+                        if len(fields) < 5 or fields[0] != '0.0.0.0' or fields[1] != '0.0.0.0':
+                            continue
+                        gw = fields[2].strip()
+                        local_ip = fields[3].strip()
+                        if re.match(r'^\d{1,3}(?:\.\d{1,3}){3}$', gw) and \
+                                re.match(r'^\d{1,3}(?:\.\d{1,3}){3}$', local_ip):
+                            gateways4[local_ip] = gw
+            except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+                pass
+            return gateways4, gateways6
+
         # Linux: /proc/net/route
         if not self._platform.get('is_freebsd'):
             try:
@@ -448,13 +473,17 @@ class NetworkMixin:
                             ipv6 = self._normalize_ipv6(addr.address)
                             ipv6_netmask = addr.netmask
 
+                gateway4 = gateways4.get(interface_name) or ''
+                if not gateway4 and ipv4:
+                    # Windows хранит шлюз по локальному IP интерфейса.
+                    gateway4 = gateways4.get(ipv4) or ''
                 iface_row = {
                     'name': interface_name,
                     'ip': ipv4 or 'N/A',
                     'ipv6': ipv6 or '',
                     'netmask': netmask or 'N/A',
                     'ipv6_netmask': ipv6_netmask or '',
-                    'gateway': gateways4.get(interface_name) or '',
+                    'gateway': gateway4,
                     'gateway6': gateways6.get(interface_name) or '',
                     'mac': self._mac_from_sysfs(interface_name),
                     'status': 'up' if stats and stats.isup else 'down',

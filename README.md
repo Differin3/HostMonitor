@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 # <img src="frontend/icons/lucide/server.svg" width="32" height="32" alt="Server"> HostMonitor
 
@@ -280,6 +280,24 @@ curl -fSL https://raw.githubusercontent.com/Differin3/HostMonitor/main/scripts/i
    ```bash
    sudo systemctl status monitoring-agent
    ```
+
+#### 🪟 Windows
+
+Нода на Windows ставится из PowerShell (нужны Python 3.12 или `uv`):
+
+```powershell
+.\scripts\install_agent_windows.ps1 `
+  -MasterUrl https://hostmonitor.example `
+  -NodeName WIN-PC `
+  -NodeToken "<токен ноды>"
+```
+
+Скрипт создаёт `C:\ProgramData\HostMonitor`, отдельный venv, зависимости,
+`agent\node.conf`, скрытый запуск и ярлык автозапуска в Startup.
+Лог пишется в `C:\ProgramData\HostMonitor\agent.log`. Агент определяет
+платформу как `windows`, собирает метрики/процессы/интерфейсы через psutil
+и шлёт их в панель как обычная нода; Linux-специфичные сборщики (apt,
+journalctl, fail2ban, LLDP) на Windows отключаются.
 
 </details>
 

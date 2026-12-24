@@ -11,6 +11,9 @@
 ## [Unreleased]
 
 ### Added
+- Агент HostMonitor теперь запускается и на Windows: определяется платформа
+  `windows`, установщик `scripts/install_agent_windows.ps1` создаёт venv,
+  зависимости, `node.conf`, скрытый запуск и автозапуск через Startup.
 - Панель умеет поднимать воркер фоновых задач сама: после обновления (если воркер
   не запущен) и кнопкой «Запустить воркер» в окне отчёта. Права ограничены root-обёрткой
   `/usr/local/sbin/hostmonitor-jobs-ensure` без аргументов (sudoers NOPASSWD на неё одну).
