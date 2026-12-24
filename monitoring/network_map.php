@@ -44,16 +44,19 @@ render_layout_start(
             <option value="media">Медиа</option>
             <option value="client">Клиенты</option>
         </select>
-        <select id="netmap-filter-vendor" title="Вендор">
+        <button type="button" class="netmap-tb-btn" id="netmap-toolbar-toggle" title="Дополнительные фильтры и экспорт" aria-expanded="false">
+            <i data-lucide="sliders-horizontal"></i>
+        </button>
+        <select class="netmap-tb-more" id="netmap-filter-vendor" title="Вендор">
             <option value="">Все вендоры</option>
         </select>
-        <select id="netmap-color-mode" title="Раскраска">
+        <select class="netmap-tb-more" id="netmap-color-mode" title="Раскраска">
             <option value="type">Цвет: тип</option>
             <option value="status">Цвет: статус</option>
             <option value="vendor">Цвет: вендор</option>
             <option value="load">Цвет: нагрузка</option>
         </select>
-        <select id="netmap-group-mode" title="Группировка">
+        <select class="netmap-tb-more" id="netmap-group-mode" title="Группировка">
             <option value="none">Без групп</option>
             <option value="subnet">Группы: подсети</option>
             <option value="vendor">Группы: вендоры</option>
@@ -62,26 +65,26 @@ render_layout_start(
             <option value="provider">Группы: провайдеры</option>
             <option value="country">Группы: страны</option>
         </select>
-        <label class="netmap-check" title="Показать DHCP/ARP-клиентов">
+        <label class="netmap-check netmap-tb-more" title="Показать DHCP/ARP-клиентов">
             <input type="checkbox" id="netmap-show-clients"> Клиенты
         </label>
-        <label class="netmap-check" title="Показывать подписи всех связей">
+        <label class="netmap-check netmap-tb-more" title="Показывать подписи всех связей">
             <input type="checkbox" id="netmap-show-labels"> Подписи
         </label>
-        <span class="netmap-toolbar-sep" aria-hidden="true"></span>
-        <button type="button" class="netmap-tb-btn" id="netmap-snapshot" title="Сохранить снимок топологии">
+        <span class="netmap-toolbar-sep netmap-tb-more" aria-hidden="true"></span>
+        <button type="button" class="netmap-tb-btn netmap-tb-more" id="netmap-snapshot" title="Сохранить снимок топологии">
             <i data-lucide="camera"></i>
         </button>
-        <button type="button" class="netmap-tb-btn" id="netmap-snapshots-open" title="Снимки топологии">
+        <button type="button" class="netmap-tb-btn netmap-tb-more" id="netmap-snapshots-open" title="Снимки топологии">
             <i data-lucide="history"></i>
         </button>
-        <button type="button" class="netmap-tb-btn" id="netmap-export-png" title="Экспорт PNG">
+        <button type="button" class="netmap-tb-btn netmap-tb-more" id="netmap-export-png" title="Экспорт PNG">
             <i data-lucide="image-down"></i>
         </button>
-        <button type="button" class="netmap-tb-btn" id="netmap-export-svg" title="Экспорт SVG">
+        <button type="button" class="netmap-tb-btn netmap-tb-more" id="netmap-export-svg" title="Экспорт SVG">
             <i data-lucide="file-code"></i>
         </button>
-        <button type="button" class="netmap-tb-btn" id="netmap-export-json" title="Экспорт JSON">
+        <button type="button" class="netmap-tb-btn netmap-tb-more" id="netmap-export-json" title="Экспорт JSON">
             <i data-lucide="braces"></i>
         </button>
         <button type="button" class="netmap-tb-btn" id="netmap-noc" title="NOC-режим">

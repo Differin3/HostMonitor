@@ -96,6 +96,8 @@ const els = {
     noc: document.getElementById('netmap-noc'),
     fullscreen: document.getElementById('netmap-fullscreen'),
     routeCancel: document.getElementById('netmap-route-cancel'),
+    toolbar: document.getElementById('netmap-toolbar'),
+    toolbarToggle: document.getElementById('netmap-toolbar-toggle'),
 };
 
 const isPreview = () => !!window.NETMAP_TOPOLOGY;
@@ -1085,11 +1087,8 @@ const nodeBadgesHtml = (node) => {
     if (Array.isArray(node.dhcp_hosts) && node.dhcp_hosts.length) {
         badges.push(`<span class="netmap-node-badge">DHCP ${node.dhcp_hosts.length}</span>`);
     }
-    if (node.kind === 'client') {
-        badges.push(`<span class="netmap-node-badge">${node.client_source === 'dhcp' ? 'DHCP' : 'ARP'}</span>`);
-    }
     if (!badges.length) return '';
-    return `<div class="netmap-node-badges">${badges.join('')}</div>`;
+    return `<div class="netmap-node-badges">${badges.slice(0, 3).join('')}</div>`;
 };
 
 const renderNodes = () => {
@@ -1745,6 +1744,12 @@ const rerenderFromFilters = () => {
 };
 
 const bindToolbar = () => {
+    els.toolbarToggle?.addEventListener('click', () => {
+        const expanded = !els.toolbar?.classList.contains('is-expanded');
+        els.toolbar?.classList.toggle('is-expanded', expanded);
+        els.toolbarToggle.classList.toggle('active', expanded);
+        els.toolbarToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    });
     els.search?.addEventListener('input', () => {
         state.filters.q = els.search.value.trim();
         rerenderFromFilters();
