@@ -8,7 +8,7 @@ const PREF_KEY = 'hostmonitor.netmap.prefs';
 const SNAP_KEY = 'hostmonitor.netmap.snapshots';
 
 const loadPrefs = () => {
-    const defaults = { showLabels: false, colorMode: 'type', groupMode: 'none', showClients: false };
+    const defaults = { showLabels: false, colorMode: 'type', groupMode: 'none', showClients: false, showArp: false };
     try {
         return { ...defaults, ...(JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}) };
     } catch (e) {
@@ -84,6 +84,7 @@ const els = {
     colorMode: document.getElementById('netmap-color-mode'),
     groupMode: document.getElementById('netmap-group-mode'),
     showClients: document.getElementById('netmap-show-clients'),
+    showArp: document.getElementById('netmap-show-arp'),
     showLabels: document.getElementById('netmap-show-labels'),
     snapshotBtn: document.getElementById('netmap-snapshot'),
     snapshotsOpen: document.getElementById('netmap-snapshots-open'),
@@ -213,6 +214,27 @@ const nodeHasTraffic = (node) => {
     return (Number(node.network_in) || 0) + (Number(node.network_out) || 0) >= 256;
 };
 
+// Сосед из ARP не имеет heartbeat, но линия на карте должна оставаться активной.
+const nodeLinkOnline = (node) => nodeIsOnline(node) || (node && node.kind === 'client');
+
+const nodeStatusInfo = (node) => {
+    if (!node) return { text: '—', cls: '' };
+    if (node.kind === 'wan' || node.kind === 'subnet' || node.id === 'wan') {
+        return { text: 'online', cls: 'status-online' };
+    }
+    if (node.kind === 'client') {
+        if (node.client_source === 'dhcp') {
+            return node.status === 'online'
+                ? { text: 'DHCP', cls: 'status-online' }
+                : { text: 'DHCP offline', cls: 'status-seen' };
+        }
+        return { text: 'ARP', cls: 'status-seen' };
+    }
+    return node.status === 'online'
+        ? { text: 'online', cls: 'status-online' }
+        : { text: 'offline', cls: 'status-offline' };
+};
+
 const linkIsBusy = (link, a, b) => {
     if (!nodeIsOnline(a) || !nodeIsOnline(b)) return false;
     if (link.activity === 'down') return false;
@@ -321,10 +343,14 @@ const groupKeyOf = (node) => {
 
 const passesFilters = (node, ignoreCollapsed = false) => {
     if (!node) return false;
-    if (node.kind === 'client' && !state.prefs.showClients) return false;
+    if (node.kind === 'client') {
+        const source = node.client_source === 'dhcp' ? 'dhcp' : 'arp';
+        if (source === 'dhcp' && !state.prefs.showClients) return false;
+        if (source === 'arp' && !state.prefs.showArp) return false;
+    }
     const f = state.filters;
     if (f.status === 'online' && !nodeIsOnline(node)) return false;
-    if (f.status === 'offline' && nodeIsOnline(node)) return false;
+    if (f.status === 'offline' && (nodeIsOnline(node) || node.status === 'seen')) return false;
     if (f.status === 'problem' && !nodeAlertLevel(node)) return false;
     if (f.type && node.kind !== f.type) return false;
     if (f.vendor && vendorOf(node) !== f.vendor) return false;
@@ -489,7 +515,7 @@ const renderSelected = (node) => {
         els.selected.innerHTML = '<p class="muted">Выберите узел на карте</p>';
         return;
     }
-    const online = nodeIsOnline(node);
+    const statusInfo = nodeStatusInfo(node);
     const kindLabel = kindLabelOf(node);
     const model = [node.manufacturer, node.model_name].filter(Boolean).join(' ');
     const lan = (node.lan_ips || []).map((row) => row.ip).filter(Boolean).join(', ');
@@ -514,7 +540,7 @@ const renderSelected = (node) => {
     els.selected.innerHTML = `
         <div class="netmap-sel-head">
             <h3 title="${escape(node.name)}">${escape(node.name)}</h3>
-            <span class="status ${online ? 'status-online' : 'status-offline'}">${online ? 'online' : 'offline'}</span>
+            <span class="status ${statusInfo.cls}">${escape(statusInfo.text)}</span>
         </div>
         <p class="muted">${escape(node.detail || model || kindLabel)}</p>
         <div class="netmap-kv">
@@ -669,7 +695,7 @@ const renderAlerts = () => {
 
 const renderStats = (nodes) => {
     if (!els.stats) return;
-    const real = (nodes || []).filter((n) => n.id !== 'wan' && n.kind !== 'subnet');
+    const real = (nodes || []).filter((n) => n.id !== 'wan' && n.kind !== 'subnet' && n.kind !== 'client');
     const online = real.filter(nodeIsOnline).length;
     const index = byId();
     const busy = state.links.filter((link) => {
@@ -677,12 +703,14 @@ const renderStats = (nodes) => {
         const b = index.get(String(link.to));
         return a && b && linkIsBusy(link, a, b);
     }).length;
-    const clients = real.filter((n) => n.kind === 'client').length;
+    const clients = (nodes || []).filter((n) => n.kind === 'client');
+    const dhcp = clients.filter((n) => n.client_source === 'dhcp').length;
+    const arp = clients.length - dhcp;
     els.stats.innerHTML = `
         <span><b>${online}</b> online</span>
         <span><b>${Math.max(real.length - online, 0)}</b> offline</span>
         <span><b>${busy}</b> активных линий</span>
-        ${state.prefs.showClients ? `<span><b>${clients}</b> клиентов</span>` : ''}
+        ${clients.length ? `<span title="DHCP — из таблиц UPnP-шлюзов, ARP — соседи из ARP-таблиц (не мониторятся)"><b>${dhcp}</b> DHCP</span><span><b>${arp}</b> ARP</span>` : ''}
     `;
 };
 
@@ -983,7 +1011,7 @@ const drawLinks = () => {
         const a = index.get(fromId);
         const b = index.get(toId);
         if (!a || !b || a.x == null || b.x == null) return;
-        const online = nodeIsOnline(a) && nodeIsOnline(b);
+        const online = nodeLinkOnline(a) && nodeLinkOnline(b);
         const busy = linkIsBusy(link, a, b);
         const key = linkKeyOf(link);
         const isSelected = state.selectedLinkKey === key;
@@ -1098,7 +1126,8 @@ const renderNodes = () => {
     els.nodes.innerHTML = nodes.map((node) => {
         const vendor = vendorOf(node);
         const selected = String(node.id) === String(state.selectedId) ? 'selected' : '';
-        const offline = nodeIsOnline(node) ? '' : 'offline';
+        const isNeighbor = node.kind === 'client' && node.status !== 'online';
+        const offline = (nodeIsOnline(node) || isNeighbor) ? '' : 'offline';
         const level = nodeAlertLevel(node);
         const alertCount = alertsOfNode(node).length;
         const isNew = state.newIds.has(String(node.id)) && Date.now() < state.newUntil;
@@ -1107,11 +1136,12 @@ const renderNodes = () => {
             : '';
         const classes = [
             'netmap-node', selected, offline, `kind-${node.kind || 'server'}`, `vendor-${vendor}`,
+            isNeighbor ? 'is-neighbor' : '',
             level ? 'has-alert' : '', level === 'warn' ? 'alert-warn' : '', level === 'crit' ? 'alert-crit' : '',
             isNew ? 'is-new' : '', routeCls.trim(),
         ].filter(Boolean).join(' ');
         return `
-            <div class="${classes}" data-id="${escape(node.id)}" style="left:${node.x}px;top:${node.y}px" title="${escape(node.name)}">
+            <div class="${classes}" data-id="${escape(node.id)}" style="left:${node.x}px;top:${node.y}px" title="${escape(node.name + (node.detail ? ' — ' + node.detail : ''))}">
                 <div class="icon" style="color:${nodeColor(node)}">
                     <i data-lucide="${iconFor(node)}"></i>
                     ${alertCount ? `<span class="netmap-alert-dot">${alertCount > 9 ? '9+' : alertCount}</span>` : ''}
@@ -1313,7 +1343,7 @@ const fetchTopology = async () => {
     if (isPreview()) {
         return JSON.parse(JSON.stringify(window.NETMAP_TOPOLOGY));
     }
-    const suffix = state.prefs.showClients ? '?clients=1' : '';
+    const suffix = (state.prefs.showClients || state.prefs.showArp) ? '?clients=1' : '';
     const res = await fetch(`${API_BASE}/topology.php${suffix}`, { credentials: 'include' });
     if (!res.ok) throw new Error(`API ${res.status}`);
     return res.json();
@@ -1735,6 +1765,7 @@ const syncControls = () => {
     if (els.colorMode) els.colorMode.value = state.prefs.colorMode;
     if (els.groupMode) els.groupMode.value = state.prefs.groupMode;
     if (els.showClients) els.showClients.checked = !!state.prefs.showClients;
+    if (els.showArp) els.showArp.checked = !!state.prefs.showArp;
     if (els.showLabels) els.showLabels.checked = !!state.prefs.showLabels;
 };
 
@@ -1760,10 +1791,12 @@ const bindToolbar = () => {
     });
     els.filterType?.addEventListener('change', async () => {
         state.filters.type = els.filterType.value;
-        if (state.filters.type === 'client' && !state.prefs.showClients) {
+        if (state.filters.type === 'client' && (!state.prefs.showClients || !state.prefs.showArp)) {
             state.prefs.showClients = true;
+            state.prefs.showArp = true;
             savePrefs();
             if (els.showClients) els.showClients.checked = true;
+            if (els.showArp) els.showArp.checked = true;
             state.clientsLoaded = false;
             await load();
         }
@@ -1789,13 +1822,16 @@ const bindToolbar = () => {
         savePrefs();
         render();
     });
-    els.showClients?.addEventListener('change', async () => {
-        state.prefs.showClients = !!els.showClients.checked;
+    const onClientToggle = async () => {
+        state.prefs.showClients = !!els.showClients?.checked;
+        state.prefs.showArp = !!els.showArp?.checked;
         savePrefs();
         state.clientsLoaded = false;
         await load();
         render();
-    });
+    };
+    els.showClients?.addEventListener('change', onClientToggle);
+    els.showArp?.addEventListener('change', onClientToggle);
     els.snapshotBtn?.addEventListener('click', takeSnapshot);
     els.snapshotsOpen?.addEventListener('click', openSnapshots);
     els.snapshotsClose?.addEventListener('click', closeSnapshots);

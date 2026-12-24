@@ -65,8 +65,11 @@ render_layout_start(
             <option value="provider">Группы: провайдеры</option>
             <option value="country">Группы: страны</option>
         </select>
-        <label class="netmap-check netmap-tb-more" title="Показать DHCP/ARP-клиентов">
-            <input type="checkbox" id="netmap-show-clients"> Клиенты
+        <label class="netmap-check netmap-tb-more" title="Показать DHCP-клиентов из таблиц UPnP-шлюзов">
+            <input type="checkbox" id="netmap-show-clients"> DHCP
+        </label>
+        <label class="netmap-check netmap-tb-more" title="Показать соседей из ARP-таблиц агентов (не мониторятся)">
+            <input type="checkbox" id="netmap-show-arp"> ARP
         </label>
         <label class="netmap-check netmap-tb-more" title="Показывать подписи всех связей">
             <input type="checkbox" id="netmap-show-labels"> Подписи

@@ -357,6 +357,21 @@
     pointer-events: none;
 }
 
+.netmap-node.is-neighbor .icon {
+    opacity: 0.85;
+}
+
+.netmap-node.is-neighbor .icon::after {
+    background: #64748b;
+    box-shadow: none;
+}
+
+.netmap .status.status-seen {
+    background: rgba(148, 163, 184, 0.16);
+    color: #cbd5e1;
+    box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.35);
+}
+
 .netmap-node.is-hidden {
     display: none;
 }

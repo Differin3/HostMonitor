@@ -277,6 +277,11 @@ function topo_node_online(array $n): bool
     if ($kind === 'wan' || $kind === 'subnet' || ($n['id'] ?? '') === 'wan') {
         return true;
     }
+    // DHCP/ARP-соседи не имеют heartbeat: для линии важно лишь, что запись
+    // существует; «online» у клиента — отдельное, более строгое состояние.
+    if ($kind === 'client') {
+        return true;
+    }
     return ($n['status'] ?? '') === 'online';
 }
 
@@ -833,6 +838,7 @@ try {
                     'mac' => (string)($h['mac'] ?? ''),
                     'source' => 'dhcp',
                     'owner' => (int)($n['discovered_by'] ?? 0),
+                    'device_id' => (string)($n['id'] ?? ''),
                 ]);
             }
             if (($n['kind'] ?? '') === 'server') {
@@ -844,9 +850,32 @@ try {
                     if (!$ip) {
                         continue;
                     }
+                    $mac = strtolower(trim((string)($nb['mac'] ?? '')));
+                    // Пустая/мультикастовая запись — это не хост, а остаток ARP.
+                    if ($mac === '' || $mac === '00:00:00:00:00:00' || $mac === 'ff:ff:ff:ff:ff:ff') {
+                        continue;
+                    }
+                    // Шлюз и собственные адреса агента не показываем как клиентов.
+                    $gw = topo_any_ip((string)($n['gateway'] ?? '')) ?: topo_any_ip((string)($n['gateway6'] ?? ''));
+                    if ($gw && $ip === $gw) {
+                        continue;
+                    }
+                    $inSubnet = false;
+                    foreach (($n['lan_ips'] ?? []) as $lan) {
+                        if ((int)($lan['family'] ?? 4) !== 4) {
+                            continue;
+                        }
+                        if (topo_same_subnet($ip, (string)($lan['ip'] ?? ''), $lan['mask'] ?? null)) {
+                            $inSubnet = true;
+                            break;
+                        }
+                    }
+                    if (!$inSubnet) {
+                        continue;
+                    }
                     $addSeed($ip, [
                         'name' => '',
-                        'mac' => (string)($nb['mac'] ?? ''),
+                        'mac' => $mac,
                         'source' => 'arp',
                         'owner' => (int)($n['raw_id'] ?? 0),
                         'iface' => (string)($nb['iface'] ?? ''),
@@ -860,9 +889,17 @@ try {
                 continue;
             }
             $cid = 'client-' . substr(md5((string)$ip), 0, 10);
-            $seenAt = !empty($seed['timestamp']) ? (int)strtotime((string)$seed['timestamp']) : 0;
-            $online = ($seed['source'] ?? '') === 'dhcp' || $seenAt === 0 || (time() - $seenAt) < 1800;
+            $source = strtolower((string)($seed['source'] ?? 'arp'));
+            // DHCP-клиент онлайн, только пока UPnP-шлюз, который его отдал, онлайн.
+            $online = false;
+            if ($source === 'dhcp') {
+                $deviceId = (string)($seed['device_id'] ?? '');
+                $online = $deviceId !== '' ? (($graph[$deviceId]['status'] ?? '') === 'online') : true;
+            }
             $name = trim((string)($seed['name'] ?? ''));
+            $detail = $source === 'dhcp'
+                ? ($online ? 'DHCP-клиент' : 'DHCP-клиент (шлюз offline)')
+                : 'ARP-сосед (не мониторится)';
             $addNode([
                 'id' => $cid,
                 'kind' => 'client',
@@ -870,13 +907,13 @@ try {
                 'name' => $name !== '' ? $name : (string)$ip,
                 'host' => (string)$ip,
                 'mac' => (string)($seed['mac'] ?? ''),
-                'status' => $online ? 'online' : 'offline',
+                'status' => $online ? 'online' : 'seen',
                 'subnet' => topo_cidr((string)$ip),
                 'discovered_by' => (int)($seed['owner'] ?? 0),
-                'client_source' => (string)($seed['source'] ?? 'arp'),
+                'client_source' => $source,
                 'client_iface' => (string)($seed['iface'] ?? ''),
                 'last_seen' => $seed['timestamp'] ?? null,
-                'detail' => ($seed['source'] ?? '') === 'dhcp' ? 'DHCP-клиент' : 'ARP-сосед',
+                'detail' => $detail,
             ]);
             $ipIndex[$ip][] = $cid;
         }
@@ -1022,7 +1059,7 @@ try {
             foreach ($igd as $router) {
                 if (!empty($router['host']) && topo_same_subnet((string)$host, (string)$router['host'])) {
                     $label = $isClient
-                        ? ($clientSource === 'dhcp' ? 'DHCP' : 'ARP') . ' ' . $host
+                        ? ($clientSource === 'dhcp' ? 'DHCP' : 'ARP')
                         : ($dev['subnet'] ?: 'LAN');
                     $addLink($router['id'], $dev['id'], $label, 'lan', [
                         'source' => $isClient ? $clientSource : 'subnet',
