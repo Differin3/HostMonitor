@@ -5,6 +5,7 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/helpers.php';
+require_once __DIR__ . '/../includes/node_cleanup.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -332,6 +333,9 @@ function topo_unique_switch(array $graph, array $hostNode, string $parentId): ?s
 }
 
 try {
+    // Убираем UPnP-устройства, оставшиеся от удалённых нод, чтобы карта не рисовала
+    // их связи с несуществующими узлами.
+    upnp_cleanup_orphans($pdo);
     if (function_exists('nodes_refresh_presence_status')) {
         nodes_refresh_presence_status($pdo);
     }
@@ -382,7 +386,8 @@ try {
             speed INT DEFAULT 0,
             rx_bytes BIGINT DEFAULT 0,
             tx_bytes BIGINT DEFAULT 0,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
         )");
         foreach ([
             'ALTER TABLE network_interfaces ADD COLUMN gateway VARCHAR(45) DEFAULT NULL AFTER netmask',
@@ -396,7 +401,7 @@ try {
                 // exists
             }
         }
-        $stmt = $pdo->query("SELECT * FROM network_interfaces");
+        $stmt = $pdo->query("SELECT ni.* FROM network_interfaces ni INNER JOIN nodes n ON n.id = ni.node_id");
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $ifacesByNode[(int)$row['node_id']][] = $row;
         }
@@ -413,9 +418,10 @@ try {
             mac VARCHAR(32) DEFAULT NULL,
             iface VARCHAR(100) DEFAULT NULL,
             family TINYINT DEFAULT 4,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
         )");
-        $stmt = $pdo->query("SELECT node_id, ip FROM network_neighbors");
+        $stmt = $pdo->query("SELECT nn.node_id, nn.ip FROM network_neighbors nn INNER JOIN nodes n ON n.id = nn.node_id");
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $neighByNode[(int)$row['node_id']][] = (string)$row['ip'];
         }
@@ -425,7 +431,12 @@ try {
 
     $upnp = [];
     try {
-        $upnp = topo_dedupe_upnp($pdo->query("SELECT * FROM upnp_devices")->fetchAll(PDO::FETCH_ASSOC) ?: []);
+        // Только устройства панели (node_id 0/NULL) или устройства существующих нод.
+        $upnp = topo_dedupe_upnp($pdo->query(
+            "SELECT d.* FROM upnp_devices d
+             LEFT JOIN nodes n ON n.id = d.node_id
+             WHERE d.node_id IS NULL OR d.node_id = 0 OR n.id IS NOT NULL"
+        )->fetchAll(PDO::FETCH_ASSOC) ?: []);
     } catch (Exception $e) {
         $upnp = [];
     }
@@ -742,7 +753,10 @@ try {
             }
         }
         if (!$attached && !empty($dev['discovered_by'])) {
-            $addLink('node-' . (int)$dev['discovered_by'], $dev['id'], 'SSDP', 'lan');
+            $ownerId = 'node-' . (int)$dev['discovered_by'];
+            if (isset($graph[$ownerId])) {
+                $addLink($ownerId, $dev['id'], 'SSDP', 'lan');
+            }
         }
     }
 
@@ -808,6 +822,12 @@ try {
             }
         }
     }
+
+    // Не отдаём на карту связи, конец которых отсутствует в графе
+    // (например, после удаления ноды с её UPnP-устройствами).
+    $links = array_values(array_filter($links, static function ($link) use ($graph) {
+        return isset($graph[$link['from']], $graph[$link['to']]);
+    }));
 
     foreach ($links as &$link) {
         $a = $graph[$link['from']] ?? [];

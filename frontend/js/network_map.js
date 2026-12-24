@@ -687,7 +687,7 @@ const load = async (silent = false) => {
             }
             return node;
         });
-        if (!state.selectedId) {
+        if (!state.selectedId || !state.nodes.some((n) => String(n.id) === String(state.selectedId))) {
             const first = state.nodes.find((n) => n.kind === 'core' || n.kind === 'router') || state.nodes.find((n) => n.id !== 'wan');
             state.selectedId = first ? first.id : 'wan';
         }

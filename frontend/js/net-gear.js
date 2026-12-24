@@ -394,6 +394,7 @@
                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
                         <button class="btn-outline" type="button" data-details="${device.id}"><i data-lucide="info"></i> Подробнее</button>
                         ${device.node_id ? `<button class="primary" data-add-map="${device.id}"><i data-lucide="plus"></i> Проброс порта</button>` : ''}
+                        <button class="btn-outline" type="button" data-del-device="${device.id}" title="Удалить устройство из списка"><i data-lucide="trash-2"></i> Удалить</button>
                     </div>
                     <div class="table-container compact-table" style="margin-top:12px; max-height:220px;">
                         <table>

@@ -651,7 +651,8 @@ CREATE TABLE IF NOT EXISTS network_neighbors (
     family TINYINT DEFAULT 4,
     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_nn_node (node_id),
-    INDEX idx_nn_ip (ip)
+    INDEX idx_nn_ip (ip),
+    FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 -- Наблюдаемые СУБД (панель ходит сама, агент не нужен)
 CREATE TABLE IF NOT EXISTS monitored_databases (

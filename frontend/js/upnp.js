@@ -139,6 +139,7 @@ function render() {
                 <div class="info-row"><i data-lucide="hard-drive"></i><span>RX ${formatBytes(d.bytes_received)} · TX ${formatBytes(d.bytes_sent)}</span></div>
                 <div style="margin: 10px 0; display:flex; flex-wrap:wrap; gap:6px;">${services || '<span class="text-muted">нет сервисов</span>'}</div>
                 ${d.node_id ? `<button class="primary" data-add-map="${d.id}"><i data-lucide="plus"></i> Проброс порта</button>` : ''}
+                <button class="btn-outline" type="button" data-del-device="${d.id}"><i data-lucide="trash-2"></i> Удалить</button>
                 <div class="table-container compact-table" style="margin-top:12px; max-height:220px;">
                     <table>
                         <thead><tr><th>Proto</th><th>Ext</th><th>Internal</th><th>Desc</th><th></th></tr></thead>
@@ -184,6 +185,28 @@ function openModal(deviceId) {
 function closeModal() {
     els.modal.classList.remove('active');
     setTimeout(() => els.modal.classList.add('hidden'), 180);
+}
+
+async function deleteDevice(deviceId) {
+    if (!deviceId) return;
+    const ok = await window.showConfirm(
+        'Удалить устройство из списка UPnP? Если оно всё ещё доступно, агент вернёт его при следующем скане.',
+        'UPnP',
+        'danger'
+    );
+    if (!ok) return;
+    try {
+        await fetchJson(`${API_BASE}/upnp.php?action=delete-device`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device_id: Number(deviceId) }),
+        });
+        window.showToast?.('Устройство удалено', 'success');
+        closeDetails();
+        await load();
+    } catch (e) {
+        window.showToast?.(e.message, 'error');
+    }
 }
 
 const emptyRow = (colspan, text) => `<tr><td colspan="${colspan}" class="text-muted">${text}</td></tr>`;
@@ -317,6 +340,9 @@ function openDetails(d) {
             ${maps.length ? sectionHtml('arrow-left-right', 'Проброс портов', maps.length,
                 `<tr><th>Proto</th><th>Ext</th><th>Internal</th><th>Desc</th></tr>`,
                 mapRows, 4, 'Нет port mapping') : ''}
+            <div class="upnp-dev-actions" style="display:flex; justify-content:flex-end; margin-top:16px;">
+                <button class="btn-outline" type="button" data-del-device="${d.id}"><i data-lucide="trash-2"></i> Удалить устройство</button>
+            </div>
         </div>
     `;
 
@@ -365,6 +391,11 @@ document.getElementById('upnp-scan-node')?.addEventListener('click', async () =>
 });
 
 els.grid?.addEventListener('click', async (event) => {
+    const delDeviceBtn = event.target.closest('[data-del-device]');
+    if (delDeviceBtn) {
+        await deleteDevice(delDeviceBtn.getAttribute('data-del-device'));
+        return;
+    }
     const addBtn = event.target.closest('[data-add-map]');
     if (addBtn) {
         openModal(addBtn.getAttribute('data-add-map'));
@@ -408,6 +439,11 @@ els.grid?.addEventListener('click', async (event) => {
 
 document.getElementById('upnp-map-close')?.addEventListener('click', closeModal);
 els.detailsClose?.addEventListener('click', closeDetails);
+els.detailsBody?.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-del-device]');
+    if (!btn) return;
+    await deleteDevice(btn.getAttribute('data-del-device'));
+});
 els.form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const fd = new FormData(els.form);

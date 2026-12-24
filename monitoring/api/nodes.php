@@ -9,6 +9,7 @@ if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
 require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/commands.php';
+require_once __DIR__ . '/../includes/node_cleanup.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -1122,36 +1123,61 @@ function handlePut($pdo) {
 
 function handleDelete($pdo) {
     $id = $_GET['id'] ?? null;
-    
+
     if (!$id) {
         http_response_code(400);
         echo json_encode(['error' => 'ID required']);
         return;
     }
-    
+    $nodeId = (int)$id;
+    if ($nodeId <= 0) {
+        http_response_code(400);
+        echo json_encode(['error' => 'Invalid ID']);
+        return;
+    }
+
     try {
         // Проверяем существование ноды
         $checkStmt = $pdo->prepare("SELECT id FROM nodes WHERE id = ?");
-        $checkStmt->execute([$id]);
+        $checkStmt->execute([$nodeId]);
         if (!$checkStmt->fetch()) {
             http_response_code(404);
             echo json_encode(['error' => 'Node not found']);
             return;
         }
-        
-        // Удаляем ноду
-        $stmt = $pdo->prepare("DELETE FROM nodes WHERE id = ?");
-        $stmt->execute([$id]);
-        
-        if ($stmt->rowCount() === 0) {
+
+        $ownTransaction = !$pdo->inTransaction();
+        if ($ownTransaction) {
+            $pdo->beginTransaction();
+        }
+        try {
+            // Чистим зависимые данные, у которых в старых установках нет FK:
+            // UPnP-устройства, интерфейсы, соседи и история обновлений.
+            node_purge_dependents($pdo, $nodeId);
+
+            // Удаляем ноду
+            $stmt = $pdo->prepare("DELETE FROM nodes WHERE id = ?");
+            $stmt->execute([$nodeId]);
+            $deleted = $stmt->rowCount();
+            if ($ownTransaction) {
+                $pdo->commit();
+            }
+        } catch (Throwable $e) {
+            if ($ownTransaction && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        if ($deleted === 0) {
             http_response_code(404);
             echo json_encode(['error' => 'Node not found or already deleted']);
             return;
         }
-        
+
         http_response_code(200);
         echo json_encode(['message' => 'Node deleted', 'success' => true]);
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
         http_response_code(500);
         app_log_error("[nodes] error deleting node: " . $e->getMessage());
         echo json_encode(['error' => 'Internal server error']);

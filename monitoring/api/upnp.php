@@ -6,6 +6,7 @@ if (session_status() === PHP_SESSION_NONE) {
 require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/upnp_probe.php';
+require_once __DIR__ . '/../includes/node_cleanup.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -355,13 +356,25 @@ function upnp_prune_missing(PDO $pdo, int $nodeId, array $devices): void
             $udns[] = $udn;
         }
     }
-    if (!$udns) {
-        $pdo->prepare('DELETE FROM upnp_devices WHERE node_id = ?')->execute([$nodeId]);
-        return;
+    // Удаляем через общий помощник, чтобы вместе с устройством ушли
+    // его сервисы и port mapping (в старых установках нет FK ON DELETE CASCADE).
+    try {
+        if (!$udns) {
+            $stmt = $pdo->prepare('SELECT id FROM upnp_devices WHERE node_id = ?');
+            $stmt->execute([$nodeId]);
+        } else {
+            $in = implode(',', array_fill(0, count($udns), '?'));
+            $params = array_merge([$nodeId], $udns);
+            $stmt = $pdo->prepare("SELECT id FROM upnp_devices WHERE node_id = ? AND udn NOT IN ($in)");
+            $stmt->execute($params);
+        }
+        $ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
+        if ($ids) {
+            upnp_delete_devices($pdo, $ids);
+        }
+    } catch (Throwable $e) {
+        // Не роняем приём снимка из-за уборки устаревших записей.
     }
-    $in = implode(',', array_fill(0, count($udns), '?'));
-    $params = array_merge([$nodeId], $udns);
-    $pdo->prepare("DELETE FROM upnp_devices WHERE node_id = ? AND udn NOT IN ($in)")->execute($params);
 }
 
 function upnp_ssdp_local(int $timeout = 8): array
@@ -396,6 +409,8 @@ function upnp_unpack_extra(array $device): array
 
 try {
     upnp_ensure_schema($pdo);
+    // Убираем UPnP-устройства, оставшиеся от уже удалённых нод.
+    upnp_cleanup_orphans($pdo);
     $action = $_GET['action'] ?? null;
 
     if ($method === 'GET') {
@@ -541,6 +556,40 @@ try {
             $devices = upnp_ssdp_local(8);
             $saved = upnp_save_devices($pdo, 0, $devices);
             echo json_encode(['success' => true, 'found' => count($devices), 'saved' => $saved, 'devices' => $devices]);
+            exit;
+        }
+
+        if ($action === 'delete-device') {
+            if ($nodeInfo) {
+                json_error('Only panel users can delete UPnP devices', 403);
+            }
+            $deviceId = (int)($data['device_id'] ?? 0);
+            if ($deviceId <= 0) {
+                json_error('device_id required');
+            }
+            $stmt = $pdo->prepare("SELECT id, udn FROM upnp_devices WHERE id = ?");
+            $stmt->execute([$deviceId]);
+            $device = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$device) {
+                json_error('Device not found', 404);
+            }
+            // В списке одно устройство может быть склеено из записей разных нод,
+            // поэтому удаляем все его дубли по нормализованному UDN.
+            $ids = [$deviceId];
+            $udn = trim((string)($device['udn'] ?? ''));
+            if (strpos($udn, '::') !== false) {
+                $udn = explode('::', $udn, 2)[0];
+            }
+            if ($udn !== '') {
+                $dup = $pdo->prepare("SELECT id FROM upnp_devices WHERE LOWER(udn) = LOWER(?) OR LOWER(udn) LIKE LOWER(?)");
+                $dup->execute([$udn, $udn . '::%']);
+                $ids = array_merge($ids, $dup->fetchAll(PDO::FETCH_COLUMN));
+            }
+            $deleted = upnp_delete_devices($pdo, $ids);
+            if ($deleted === 0) {
+                json_error('Device not found', 404);
+            }
+            echo json_encode(['success' => true, 'deleted' => $deleted]);
             exit;
         }
 
