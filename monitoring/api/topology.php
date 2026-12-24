@@ -1003,36 +1003,8 @@ try {
             }
 
             if (!$peers) {
-                $key = 'iface:' . $ownerId . ':' . $ifaceName;
-                if (!isset($vpnNodes[$key])) {
-                    $vid = 'vpn-' . substr(md5($key), 0, 10);
-                    $vpnNodes[$key] = $vid;
-                    $addNode([
-                        'id' => $vid,
-                        'kind' => 'vpn',
-                        'vendor' => 'generic',
-                        'name' => $ifaceName,
-                        'host' => topo_ip((string)($iface['ip'] ?? '')) ?: '',
-                        'status' => $ifaceUp ? 'online' : 'offline',
-                        'subnet' => '',
-                        'discovered_by' => $ownerRaw,
-                        'vpn_type' => $vpnType,
-                        'vpn_iface' => $ifaceName,
-                        'endpoint' => '',
-                        'allowed_ips' => '',
-                        'detail' => $ifaceLabel . ' · ' . $ifaceName,
-                        'last_seen' => null,
-                        'rx_bytes' => (int)($iface['rx_bytes'] ?? 0),
-                        'tx_bytes' => (int)($iface['tx_bytes'] ?? 0),
-                    ]);
-                }
-                $addLink($ownerId, $vpnNodes[$key], $ifaceLabel, 'vpn', [
-                    'source' => 'vpn',
-                    'via' => $ifaceLabel,
-                    'vpn_type' => $vpnType,
-                    'iface' => $ifaceName,
-                    'traffic' => 0,
-                ]);
+                // Интерфейс без активных пиров/клиентов не рисуем: иначе пустой
+                // tun0/wg0 висит на карте и выглядит как неотключённый туннель.
                 continue;
             }
 

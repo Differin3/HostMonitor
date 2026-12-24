@@ -724,7 +724,7 @@ const renderStats = (nodes) => {
     const clients = (nodes || []).filter((n) => n.kind === 'client');
     const dhcp = clients.filter((n) => n.client_source === 'dhcp').length;
     const arp = clients.length - dhcp;
-    const vpn = (nodes || []).filter((n) => n.kind === 'vpn').length;
+    const vpn = state.links.filter((l) => l.kind === 'vpn').length;
     els.stats.innerHTML = `
         <span><b>${online}</b> online</span>
         <span><b>${Math.max(real.length - online, 0)}</b> offline</span>
