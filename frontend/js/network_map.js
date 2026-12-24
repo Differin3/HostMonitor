@@ -164,7 +164,7 @@ const KIND_COLOR = {
 };
 
 const VPN_LABEL = {
-    wireguard: 'WireGuard', amneziawg: 'AmneziaWG', tun: 'tun/tap', ppp: 'PPP',
+    wireguard: 'WireGuard', amneziawg: 'AmneziaWG', openvpn: 'OpenVPN', tun: 'tun/tap', ppp: 'PPP',
     ipsec: 'IPsec', gre: 'GRE',
 };
 const vpnLabelOf = (type) => VPN_LABEL[String(type || '').toLowerCase()] || (type ? String(type).toUpperCase() : 'VPN');

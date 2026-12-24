@@ -1,4 +1,5 @@
 # Сеть: интерфейсы, шлюзы, соседи, LLDP-опрос
+import glob  # поиск status-файлов OpenVPN
 import os  # окружение
 import psutil  # системные метрики
 import re  # разбор SSH-логов
@@ -84,6 +85,119 @@ def _vpn_peers_map() -> Dict[str, List[Dict[str, Any]]]:
                 'persistent_keepalive': _int(parts[8]),
             })
     return peers
+
+
+def _openvpn_client_list() -> List[Dict[str, Any]]:
+    """Клиенты OpenVPN из status-файла сервера (CLIENT LIST + ROUTING TABLE).
+
+    Кандидаты путей: стандартные каталоги /etc/openvpn, /run/openvpn, а также
+    директива `status` из server.conf. Если status-файл не обновлялся, время
+    последнего handshake останется старым и панель покажет клиента offline.
+    """
+    paths: List[str] = []
+    for pattern in (
+        '/etc/openvpn/*status*', '/etc/openvpn/**/*status*',
+        '/run/openvpn/*.status', '/var/run/openvpn/*.status',
+    ):
+        paths.extend(glob.glob(pattern, recursive=True))
+
+    for conf in glob.glob('/etc/openvpn/*.conf'):
+        try:
+            with open(conf, encoding='utf-8') as fh:
+                for line in fh:
+                    parts = line.strip().split()
+                    if len(parts) >= 2 and parts[0] == 'status':
+                        p = parts[1]
+                        if not os.path.isabs(p):
+                            p = os.path.join('/etc/openvpn', p)
+                        paths.append(p)
+        except OSError:
+            continue
+
+    seen_paths = set()
+    result: List[Dict[str, Any]] = []
+    seen_clients = set()
+    for path in paths:
+        if path in seen_paths or not os.path.isfile(path):
+            continue
+        seen_paths.add(path)
+        try:
+            if os.path.getsize(path) > 2 * 1024 * 1024:
+                continue
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                text = fh.read()
+        except OSError:
+            continue
+
+        updated_ts = 0
+        section = ''
+        clients: Dict[str, Dict[str, Any]] = {}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith('Updated,'):
+                try:
+                    updated_ts = int(time.mktime(time.strptime(line.split(',', 1)[1].strip(), '%Y-%m-%d %H:%M:%S')))
+                except (ValueError, OverflowError, IndexError):
+                    updated_ts = int(os.path.getmtime(path))
+                continue
+            if line == 'OpenVPN CLIENT LIST':
+                section = 'clients'
+                continue
+            if line == 'ROUTING TABLE':
+                section = 'routing'
+                continue
+            if line == 'GLOBAL STATS':
+                break
+            if line.startswith('Common Name,') or line.startswith('Virtual Address,'):
+                continue
+            parts = [p.strip() for p in line.split(',')]
+            if section == 'clients' and len(parts) >= 5:
+                name = parts[0]
+                if name:
+                    clients[name] = {
+                        'name': name,
+                        'endpoint': parts[1],
+                        'rx_bytes': _safe_int(parts[2]),
+                        'tx_bytes': _safe_int(parts[3]),
+                        'virtual_ip': '',
+                        'last_ref': 0,
+                    }
+            elif section == 'routing' and len(parts) >= 4:
+                name = parts[1]
+                if name in clients and parts[0]:
+                    clients[name]['virtual_ip'] = parts[0]
+                    try:
+                        clients[name]['last_ref'] = int(time.mktime(time.strptime(parts[3], '%Y-%m-%d %H:%M:%S')))
+                    except (ValueError, OverflowError):
+                        clients[name]['last_ref'] = 0
+
+        for name, cl in clients.items():
+            key = (name, cl.get('endpoint') or '')
+            if key in seen_clients:
+                continue
+            seen_clients.add(key)
+            vip = str(cl.get('virtual_ip') or '')
+            handshake = max(updated_ts, int(cl.get('last_ref') or 0))
+            result.append({
+                'type': 'openvpn',
+                'name': name,
+                'endpoint': str(cl.get('endpoint') or ''),
+                'allowed_ips': f'{vip}/32' if vip else '',
+                'latest_handshake': handshake,
+                'rx_bytes': int(cl.get('rx_bytes') or 0),
+                'tx_bytes': int(cl.get('tx_bytes') or 0),
+                'persistent_keepalive': 0,
+            })
+    return result
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
 
 
 class NetworkMixin:
@@ -305,6 +419,8 @@ class NetworkMixin:
             gateways4, gateways6 = self.collect_default_gateways()
             vpn_names = [n for n in net_if_addrs.keys() if _vpn_iface_type(n)]
             vpn_peers = _vpn_peers_map() if vpn_names else {}
+            openvpn_ifaces = [n for n in vpn_names if _vpn_iface_type(n) == 'tun' and n not in vpn_peers]
+            openvpn_clients = _openvpn_client_list() if openvpn_ifaces else []
 
             for interface_name, addrs in net_if_addrs.items():
                 vpn_type = _vpn_iface_type(interface_name)
@@ -347,8 +463,13 @@ class NetworkMixin:
                     'tx_bytes': io_counters.bytes_sent if io_counters else 0
                 }
                 if vpn_type:
-                    iface_row['vpn_type'] = vpn_type
                     peers = vpn_peers.get(interface_name) or []
+                    effective_type = vpn_type
+                    if (not peers and vpn_type == 'tun' and openvpn_clients
+                            and openvpn_ifaces and interface_name == openvpn_ifaces[0]):
+                        peers = openvpn_clients
+                        effective_type = 'openvpn'
+                    iface_row['vpn_type'] = effective_type
                     if peers:
                         iface_row['vpn_peers'] = peers
                 interfaces.append(iface_row)

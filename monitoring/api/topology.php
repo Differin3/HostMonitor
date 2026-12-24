@@ -345,6 +345,8 @@ function topo_vpn_label(string $type): string
             return 'WireGuard';
         case 'amneziawg':
             return 'AmneziaWG';
+        case 'openvpn':
+            return 'OpenVPN';
         case 'tun':
             return 'tun/tap';
         case 'ppp':
@@ -1043,6 +1045,9 @@ try {
                 $endpoint = trim((string)($peer['endpoint'] ?? ''));
                 $endpointHost = topo_endpoint_host($endpoint);
                 $allowed = trim((string)($peer['allowed_ips'] ?? ''));
+                $peerName = trim((string)($peer['name'] ?? ''));
+                $allowedFirstRaw = trim((string)explode(',', $allowed)[0]);
+                $virtualIp = topo_ip((string)explode('/', $allowedFirstRaw)[0]) ?: '';
                 $handshake = (int)($peer['latest_handshake'] ?? 0);
                 $keepalive = (int)($peer['persistent_keepalive'] ?? 0);
                 $rx = (int)($peer['rx_bytes'] ?? 0);
@@ -1054,11 +1059,14 @@ try {
                 );
 
                 $target = null;
-                if ($endpointHost !== '' && !empty($ipIndex[$endpointHost])) {
-                    foreach ($ipIndex[$endpointHost] as $cand) {
+                foreach (array_filter([$endpointHost, $virtualIp]) as $matchIp) {
+                    if (empty($ipIndex[$matchIp])) {
+                        continue;
+                    }
+                    foreach ($ipIndex[$matchIp] as $cand) {
                         if ($cand !== $ownerId && !in_array($graph[$cand]['kind'] ?? '', ['vpn', 'client'], true)) {
                             $target = $cand;
-                            break;
+                            break 2;
                         }
                     }
                 }
@@ -1070,16 +1078,18 @@ try {
                     if (!isset($vpnNodes[$key])) {
                         $vid = 'vpn-' . substr(md5($key), 0, 10);
                         $vpnNodes[$key] = $vid;
-                        $allowedFirst = trim((string)explode(',', $allowed)[0]);
-                        $name = $endpointHost !== '' ? $endpointHost : ($allowedFirst !== '' ? $allowedFirst : ('peer ' . $ifaceName));
+                        $nodeHost = ($peerType === 'openvpn' && $virtualIp !== '') ? $virtualIp : $endpointHost;
+                        $name = $peerName !== ''
+                            ? $peerName
+                            : ($endpointHost !== '' ? $endpointHost : ($allowedFirstRaw !== '' ? $allowedFirstRaw : ('peer ' . $ifaceName)));
                         $addNode([
                             'id' => $vid,
                             'kind' => 'vpn',
                             'vendor' => 'generic',
                             'name' => $name,
-                            'host' => $endpointHost,
+                            'host' => $nodeHost,
                             'status' => $online ? 'online' : 'offline',
-                            'subnet' => '',
+                            'subnet' => $virtualIp !== '' ? topo_cidr($virtualIp) : '',
                             'discovered_by' => $ownerRaw,
                             'vpn_type' => $peerType,
                             'vpn_iface' => $ifaceName,
@@ -1090,7 +1100,7 @@ try {
                             'rx_bytes' => $rx,
                             'tx_bytes' => $tx,
                             'last_seen' => $handshake > 0 ? date('Y-m-d H:i:s', $handshake) : null,
-                            'detail' => $peerLabel . ' peer · ' . $ifaceName,
+                            'detail' => $peerLabel . ($peerName !== '' ? ' · ' . $peerName : ' peer') . ' · ' . $ifaceName,
                             'network_in' => 0,
                             'network_out' => 0,
                         ]);
