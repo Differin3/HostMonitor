@@ -1052,11 +1052,11 @@ try {
                 $keepalive = (int)($peer['persistent_keepalive'] ?? 0);
                 $rx = (int)($peer['rx_bytes'] ?? 0);
                 $tx = (int)($peer['tx_bytes'] ?? 0);
-                $online = $ifaceUp && (
-                    ($handshake > 0 && (time() - $handshake) < 600)
-                    || $keepalive > 0
-                    || ($rx + $tx) > 0
-                );
+                // Счётчики rx/tx накопительные и не говорят о текущей связи:
+                // ориентируемся на свежесть handshake/last_ref. Для OpenVPN
+                // status обновляется раз в минуту, поэтому окно короче.
+                $handshakeWindow = $peerType === 'openvpn' ? 180 : 1800;
+                $online = $ifaceUp && $handshake > 0 && (time() - $handshake) < $handshakeWindow;
 
                 $target = null;
                 foreach (array_filter([$endpointHost, $virtualIp]) as $matchIp) {

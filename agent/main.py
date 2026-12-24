@@ -208,8 +208,11 @@ class MonitoringAgent(
                     if not self.send_smart(smart_drives):
                         _log("Error: failed to send SMART data", level="error")
             
-            # Собираем и отправляем сетевые интерфейсы (реже, раз в несколько циклов)
-            if cycle % 5 == 0:
+            # Собираем и отправляем сетевые интерфейсы. По умолчанию каждый цикл:
+            # от этого снимка зависят VPN-клиенты (OpenVPN status обновляется
+            # раз в минуту), и при отключении клиента он должен быстро исчезнуть.
+            net_every = max(1, int(os.getenv("NETWORK_INTERFACES_INTERVAL_CYCLES", "1")))
+            if cycle % net_every == 0:
                 interfaces = self.collect_network_interfaces()
                 neighbors = self.collect_neighbors()
                 _log(f"Sending {len(interfaces)} network interfaces, {len(neighbors)} neighbors", level="debug")
