@@ -283,6 +283,96 @@ class UpdaterMixin:
             _log(f"Exception sending installed packages: {e}", level="error")
         return False
 
+    def auto_update_packages(self, security_only: bool = False):
+        """Автообновление: проверить пакеты, установить доступные, отчитаться.
+
+        Вызывается командой панели `auto-update-packages` по расписанию.
+        Проверка и установка идут в одном обработчике, поэтому панели не нужно
+        держать промежуточное состояние между двумя запросами агента.
+        Возвращает (ok, error_text).
+        """
+        _log('=== AUTO-UPDATE-PACKAGES START ===')
+        updates = self.check_updates()
+        check_error = (getattr(self, 'last_updates_error', '') or '').strip()
+        self.send_updates(updates, self.get_os_info(), check_error)
+
+        if security_only:
+            updates = [u for u in updates if (u.get('priority') or '') == 'security']
+
+        if not updates:
+            if check_error:
+                _log(f'Auto-updates: check failed: {check_error}')
+                return False, f'Проверка обновлений не удалась: {check_error}'
+            _log('Auto-updates: nothing to install')
+            return True, ''
+
+        safe = []
+        for update in updates:
+            name = str(update.get('package') or '').strip()
+            if re.match(r'^[a-zA-Z0-9][a-zA-Z0-9+._:-]*$', name):
+                if name not in safe:
+                    safe.append(name)
+            else:
+                _log(f'Auto-updates: skip unsafe package name: {name}')
+        if not safe:
+            return True, ''
+
+        self.refresh_apt_lists_if_stale()
+        ok_all = True
+        try:
+            _log(f'Auto-updates: installing {len(safe)} package(s): ' + ', '.join(safe))
+            timeout = min(3600, max(300, 60 * len(safe)))
+            result = subprocess.run(
+                [
+                    *apt_prefix(), 'apt-get', 'install', '-y', *self.APT_INSTALL_OPTS, *safe,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=apt_env(DEBIAN_FRONTEND='noninteractive'),
+            )
+            if result.returncode == 0:
+                for package in safe:
+                    installed_version = ''
+                    try:
+                        qr = subprocess.run(
+                            ['dpkg-query', '-W', '-f=${Version}', package],
+                            capture_output=True, text=True, timeout=5, check=False,
+                        )
+                        if qr.returncode == 0:
+                            installed_version = (qr.stdout or '').strip()
+                    except Exception:
+                        pass
+                    msg = f'Package {package} updated successfully'
+                    if installed_version:
+                        msg += f' to {installed_version}'
+                    self.report_update_result(package, True, installed_version, msg)
+            else:
+                err_tail = (result.stderr or result.stdout or '')[-800:]
+                _log(f'Auto-updates: batch apt-get failed: {err_tail}')
+                for package in safe:
+                    success, version, error_message = self.install_update(package)
+                    ok_all = ok_all and success
+                    if success:
+                        msg = f'Package {package} updated successfully'
+                        if version:
+                            msg += f' to {version}'
+                    else:
+                        msg = f'Failed to install {package}' + (f': {error_message}' if error_message else '')
+                    self.report_update_result(package, success, version or '', msg)
+        except subprocess.TimeoutExpired:
+            ok_all = False
+            for package in safe:
+                self.report_update_result(package, False, '', f'Timeout installing {package} (auto-update)')
+        except Exception as e:
+            ok_all = False
+            _log(f'Auto-updates: exception: {e}')
+            for package in safe:
+                self.report_update_result(package, False, '', str(e)[:400])
+        _log('=== AUTO-UPDATE-PACKAGES END ===')
+        return ok_all, ('' if ok_all else 'Не все пакеты удалось установить')
+
     def _security_packages(self, names) -> set:
         """Пакеты, кандидат которых приходит из security-репозитория.
 

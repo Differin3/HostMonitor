@@ -78,6 +78,28 @@ render_layout_start('Обновления системы', 'updates');
     <div class="card" style="margin-top: 24px;">
         <div class="card-header">
             <div class="card-title">
+                <i data-lucide="clock"></i>
+                <span>Автообновления пакетов</span>
+            </div>
+            <div class="card-actions">
+                <label style="display:inline-flex;align-items:center;gap:6px;">
+                    <input type="checkbox" id="auto-updates-enabled"> Включено
+                </label>
+                <input type="time" id="auto-updates-time" class="compact-select" value="04:00" title="Время ежедневного запуска">
+                <label style="display:inline-flex;align-items:center;gap:6px;">
+                    <input type="checkbox" id="auto-updates-security-only"> Только security
+                </label>
+                <button class="primary" type="button" id="auto-updates-save">
+                    <i data-lucide="save"></i> Сохранить
+                </button>
+            </div>
+        </div>
+        <p class="stat-subtitle" id="auto-updates-meta" style="margin: 0 16px 12px;">Загрузка...</p>
+    </div>
+
+    <div class="card" style="margin-top: 24px;">
+        <div class="card-header">
+            <div class="card-title">
                 <i data-lucide="bot"></i>
                 <span>Агенты HostMonitor</span>
             </div>

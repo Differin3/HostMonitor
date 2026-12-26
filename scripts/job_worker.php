@@ -24,6 +24,7 @@ require_once __DIR__ . '/../monitoring/includes/jobs.php';
 require_once __DIR__ . '/../monitoring/includes/db/ha.php';
 require_once __DIR__ . '/../monitoring/includes/db/replication.php';
 require_once __DIR__ . '/../monitoring/includes/notify.php';
+require_once __DIR__ . '/../monitoring/includes/auto_updates.php';
 
 // Порция строк за шаг. Совпадает с тем, что раньше делал браузер:
 // достаточно мало, чтобы не залипнуть на медленном резерве и при этом
@@ -713,6 +714,13 @@ fwrite(STDOUT, "[jobs] воркер запущен, pid " . getmypid() . "\n");
         // Если бы heartbeat брал mtime файла в момент записи, старый процесс
         // после git pull отрапортовал бы о новом коде, которого он не выполняет.
         jobs_heartbeat_touch((int)$selfMtime);
+
+        // Ежедневный планировщик автообновлений пакетов (внутри свой троттлинг 30с).
+        try {
+            auto_updates_tick($pdo);
+        } catch (Throwable $e) {
+            error_log('[auto-updates] tick: ' . $e->getMessage());
+        }
 
         $recovered = jobs_recover_stale($pdo, JOB_STALE_SEC);
         if ($recovered > 0) {

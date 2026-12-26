@@ -116,6 +116,10 @@ function settings_defaults(): array
         'session_timeout_minutes' => '60',
         'api_rate_limit' => '100',
         'update_branch' => '',
+        'auto_updates_enabled' => '1',
+        'auto_updates_time' => '04:00',
+        'auto_updates_security_only' => '0',
+        'auto_updates_last_run' => '',
     ];
 }
 
@@ -369,6 +373,24 @@ function settings_normalize(string $key, $value): string
             }
             if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$#', $raw) || strpos($raw, '..') !== false) {
                 throw new InvalidArgumentException('Канал обновления: недопустимое имя ветки');
+            }
+            return $raw;
+        case 'auto_updates_enabled':
+        case 'auto_updates_security_only':
+            return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true) ? '1' : '0';
+        case 'auto_updates_time':
+            $raw = trim($raw);
+            if (!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $raw)) {
+                throw new InvalidArgumentException('Время автообновлений: формат ЧЧ:ММ');
+            }
+            return $raw;
+        case 'auto_updates_last_run':
+            $raw = trim($raw);
+            if ($raw === '') {
+                return '';
+            }
+            if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $raw)) {
+                throw new InvalidArgumentException('Время последнего запуска автообновлений: неверный формат');
             }
             return $raw;
         default:

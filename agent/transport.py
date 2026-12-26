@@ -379,6 +379,13 @@ class TransportMixin:
                 # приняла это за «обновлений нет» и не стёрла свои данные.
                 self.send_updates(updates, os_info, getattr(self, 'last_updates_error', ''))
                 return True
+            elif command.startswith('auto-update-packages'):
+                # Автообновление по расписанию панели: check-updates + install.
+                security_only = 'security' in command.split()[1:]
+                ok, err = self.auto_update_packages(security_only)
+                if not ok:
+                    self._command_error = err or 'Автообновление пакетов не удалось'
+                return bool(ok)
             elif command.startswith('list-packages'):
                 # Список установленных пакетов/программ и версий по запросу панели.
                 _log('=== LIST-PACKAGES START ===')

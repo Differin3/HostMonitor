@@ -104,6 +104,69 @@ async function fetchJson(path, options = {}) {
     }
 }
 
+function autoUpdatesBool(value) {
+    return ['1', 'true', 'yes', 'on'].includes(String(value ?? '').toLowerCase());
+}
+
+async function loadAutoUpdates() {
+    const meta = document.getElementById('auto-updates-meta');
+    try {
+        const result = await fetchJson('/settings.php');
+        const s = result.settings || {};
+        const enabled = autoUpdatesBool(s.auto_updates_enabled);
+        const securityOnly = autoUpdatesBool(s.auto_updates_security_only);
+        const time = s.auto_updates_time || '04:00';
+        const tz = s.timezone || 'Europe/Moscow';
+        const last = s.auto_updates_last_run || '';
+        const enabledBox = document.getElementById('auto-updates-enabled');
+        const securityBox = document.getElementById('auto-updates-security-only');
+        const timeInput = document.getElementById('auto-updates-time');
+        if (enabledBox) enabledBox.checked = enabled;
+        if (securityBox) securityBox.checked = securityOnly;
+        if (timeInput) timeInput.value = time;
+        if (meta) {
+            meta.textContent = `${enabled ? 'Включено' : 'Выключено'} · ежедневно в ${time} (${tz})`
+                + ` · только security: ${securityOnly ? 'да' : 'нет'}`
+                + ` · последний запуск: ${last || 'ещё не было'}`;
+        }
+    } catch (e) {
+        if (meta) meta.textContent = 'Не удалось загрузить настройки автообновлений';
+    }
+}
+
+async function saveAutoUpdates() {
+    const btn = document.getElementById('auto-updates-save');
+    const enabledBox = document.getElementById('auto-updates-enabled');
+    const securityBox = document.getElementById('auto-updates-security-only');
+    const timeInput = document.getElementById('auto-updates-time');
+    if (!enabledBox || !securityBox || !timeInput) return;
+    const time = String(timeInput.value || '04:00').slice(0, 5);
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        showToast('Укажите время в формате ЧЧ:ММ', 'warning');
+        return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        await fetchJson('/settings.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                settings: {
+                    auto_updates_enabled: enabledBox.checked ? '1' : '0',
+                    auto_updates_time: time,
+                    auto_updates_security_only: securityBox.checked ? '1' : '0',
+                },
+            }),
+        });
+        showToast('Настройки автообновлений сохранены', 'success');
+        await loadAutoUpdates();
+    } catch (e) {
+        showToast(e.message || 'Не удалось сохранить автообновления', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 async function loadNodes() {
     try {
         const result = await fetchJson(`/nodes.php?_=${Date.now()}`);
@@ -1669,6 +1732,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Фильтры истории
     document.getElementById('history-node-filter')?.addEventListener('change', loadHistory);
     document.getElementById('history-status-filter')?.addEventListener('change', loadHistory);
+
+    // Автообновления пакетов
+    document.getElementById('auto-updates-save')?.addEventListener('click', saveAutoUpdates);
+    loadAutoUpdates();
 
     // Установленные пакеты
     document.getElementById('packages-node-filter')?.addEventListener('change', () => {
