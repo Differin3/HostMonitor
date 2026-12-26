@@ -92,7 +92,9 @@ function renderUpdateWarnings(nodeStatus) {
 
 async function fetchJson(path, options = {}) {
     try {
-        const res = await fetch(`${API_URL}${path}`, { credentials: 'include', ...options });
+        // no-store: статусы нод (онлайн/офлайн) не должны браться из кеша
+        // браузера/прокси — иначе список показывает устаревшие «онлайн».
+        const res = await fetch(`${API_URL}${path}`, { credentials: 'include', cache: 'no-store', ...options });
         if (!res.ok) throw new Error(`API error ${res.status}`);
         const text = await res.text();
         return text ? JSON.parse(text) : {};
@@ -104,7 +106,7 @@ async function fetchJson(path, options = {}) {
 
 async function loadNodes() {
     try {
-        const result = await fetchJson('/nodes.php');
+        const result = await fetchJson(`/nodes.php?_=${Date.now()}`);
         allNodes = result.nodes || [];
         populateNodeFilter();
         if (typeof populateHistoryNodeFilter === 'function') populateHistoryNodeFilter();
@@ -1685,7 +1687,7 @@ document.addEventListener('DOMContentLoaded', () => {
     checkUpdates(true); // Автоматически загружаем обновления при открытии страницы (silent)
     // Статусы нод меняются — обновляем их, чтобы в списках не висело «онлайн»
     // для уже упавшей ноды, и подтягиваем актуальный снимок пакетов.
-    setInterval(async () => {
+    const refreshNodeState = async () => {
         try {
             await loadNodes();
             if (document.getElementById('packages-node-filter')?.value) {
@@ -1694,6 +1696,12 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) {
             // тихо: следующий тик попробует снова
         }
-    }, 30000);
+    };
+    setInterval(refreshNodeState, 30000);
+    // При возврате во вкладку/окно сразу подтягиваем актуальные статусы.
+    window.addEventListener('focus', refreshNodeState);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshNodeState();
+    });
 });
 
