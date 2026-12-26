@@ -71,11 +71,23 @@ def _vpn_peers_map() -> Dict[str, List[Dict[str, Any]]]:
             if not iface:
                 continue
             endpoint = parts[3].strip()
+            allowed = parts[4].strip()
+            # У AmneziaWG строка интерфейса длиннее 9 полей (obfuscation-параметры)
+            # и начинается с iface priv pub listen-port fwmark... Отличаем её по
+            # формату endpoint (host:port) и allowed-ips (CIDR).
+            if endpoint not in ('', '(none)') and ':' not in endpoint:
+                continue
+            if allowed not in ('', '(none)') and '/' not in allowed:
+                continue
             if endpoint in ('', '(none)'):
                 endpoint = ''
-            allowed = parts[4].strip()
             if allowed == '(none)':
                 allowed = ''
+            # Локальные тестовые пиры (endpoint 127.0.0.1/::1) не показываем.
+            if endpoint:
+                ep_host = endpoint.rsplit(':', 1)[0].strip('[]').lower()
+                if ep_host in ('127.0.0.1', '::1'):
+                    continue
             peers.setdefault(iface, []).append({
                 'type': vtype,
                 'endpoint': endpoint,
