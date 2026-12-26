@@ -4,106 +4,348 @@ require_once __DIR__ . '/includes/layout.php';
 render_layout_start('Обновления системы', 'updates');
 ?>
 <style>
-/* Предупреждения проверки: сбой apt на ноде раньше выглядел как «0 пакетов». */
-.updates-warnings { display: flex; flex-direction: column; gap: 8px; margin-top: 24px; }
-.updates-warnings[hidden] { display: none; }
-.updates-warning {
+.updates-page {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+.updates-page .upd-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 0;
+}
+.updates-page .upd-stat {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+    padding: 16px 18px;
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    background: var(--bg-card);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+}
+.updates-page .upd-stat-icon {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 auto;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+}
+.updates-page .upd-stat-icon.blue { background: linear-gradient(180deg, #60a5fa, #2563eb); }
+.updates-page .upd-stat-icon.red { background: linear-gradient(180deg, #f87171, #dc2626); }
+.updates-page .upd-stat-icon.cyan { background: linear-gradient(180deg, #38bdf8, #0284c7); }
+.updates-page .upd-stat-icon i { width: 21px; height: 21px; }
+.updates-page .upd-stat-content { min-width: 0; flex: 1; }
+.updates-page .upd-stat-label {
+    margin: 0 0 3px;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+.updates-page .upd-stat-value {
+    color: var(--text-primary);
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.updates-page #last-check { font-size: 18px; white-space: normal; }
+.updates-page .upd-stat-sub {
+    margin: 3px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.updates-page .card {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border-radius: 16px;
+}
+.updates-page .upd-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 16px 20px 10px;
+}
+.updates-page .upd-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-top: 4px;
+}
+.updates-page .upd-heading i {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    color: var(--accent);
+}
+.updates-page .upd-heading h2 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+}
+.updates-page .upd-head-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+.updates-page button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    flex: 0 0 auto;
+    width: auto;
+    height: 34px;
+    margin: 0;
+    padding: 0 13px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+}
+.updates-page button i { width: 15px; height: 15px; }
+.updates-page button:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+.updates-page .btn-outline {
+    border: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.025);
+}
+.updates-page .btn-outline:hover { border-color: var(--accent); color: #fff; }
+
+.updates-page .upd-sub {
+    margin: 0;
+    padding: 0 20px 14px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    line-height: 1.45;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+}
+.updates-page .upd-auto-grid {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    padding: 0 20px 12px;
+}
+.updates-page .upd-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-primary);
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.updates-page .upd-check input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+.updates-page .upd-check input[type="time"] {
+    width: 112px;
+    height: 34px;
+    margin: 0;
+    padding: 0 10px;
+    font-size: 13px;
+}
+.updates-page .upd-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 0 20px 14px;
+}
+.updates-page .upd-toolbar .compact-search {
+    flex: 1 1 240px;
+    min-width: 180px;
+    max-width: none;
+    margin: 0;
+}
+.updates-page .upd-toolbar .compact-search input {
+    width: 100%;
+    height: 34px;
+    margin: 0;
+    padding: 0 12px;
+    font-size: 13px;
+}
+.updates-page .upd-toolbar select {
+    width: auto;
+    min-width: 160px;
+    max-width: 230px;
+    height: 34px;
+    margin: 0;
+    padding: 0 10px;
+    font-size: 13px;
+}
+
+.updates-page .table-container {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--border-color);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow-x: auto;
+}
+.updates-page .table-container table {
+    width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+}
+.updates-page .table-container thead th {
+    padding: 10px 14px;
+    background: rgba(18, 18, 20, 0.55);
+    font-size: 11px;
+}
+.updates-page .table-container tbody td {
+    padding: 10px 14px;
+    vertical-align: middle;
+}
+.updates-page .table-container tbody tr:last-child td { border-bottom: 0; }
+
+.updates-page .updates-warnings {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 20px 14px;
+}
+.updates-page .updates-warnings[hidden] { display: none; }
+.updates-page .updates-warning,
+.updates-page .updates-note {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 10px 14px;
+    padding: 9px 12px;
     border-radius: 10px;
-    border: 1px solid rgba(251, 191, 36, .45);
-    background: rgba(251, 191, 36, .08);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+.updates-page .updates-warning {
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: rgba(251, 191, 36, 0.08);
     color: #fbbf24;
-    font-size: 13px;
-    line-height: 1.4;
 }
-.updates-warning i { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; }
-.updates-warning > span { min-width: 0; overflow-wrap: anywhere; }
-/* «Не поддерживается»: агент без прав на apt — это не тревога, а справка. */
-.updates-note {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 14px;
-    border-radius: 10px;
-    border: 1px solid var(--border-color, #2a2a2a);
-    background: rgba(148, 163, 184, .08);
-    color: var(--text-secondary, #999);
-    font-size: 13px;
-    line-height: 1.4;
+.updates-page .updates-note {
+    border: 1px solid var(--border-color);
+    background: rgba(148, 163, 184, 0.08);
+    color: var(--text-secondary);
 }
-.updates-note i { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; }
-.updates-note > span { min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 820px) {
-    .updates-warnings { margin-top: 12px; }
-    .updates-warning,
-    .updates-note { font-size: 12.5px; }
+.updates-page .updates-warning i,
+.updates-page .updates-note i {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+    margin-top: 2px;
+}
+.updates-page .updates-warning > span,
+.updates-page .updates-note > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+    .updates-page .upd-stats { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+    .updates-page { gap: 14px; }
+    .updates-page .upd-head { padding: 14px 14px 8px; }
+    .updates-page .upd-head-actions { width: 100%; justify-content: flex-start; }
+    .updates-page .upd-sub,
+    .updates-page .upd-auto-grid,
+    .updates-page .upd-toolbar { padding-left: 14px; padding-right: 14px; }
+    .updates-page .upd-toolbar select,
+    .updates-page .upd-check input[type="time"] { flex: 1 1 140px; max-width: none; }
+    .updates-page .upd-toolbar .compact-search { flex: 1 1 100%; min-width: 0; }
+    .updates-page .updates-warnings { margin-left: 14px; margin-right: 14px; }
 }
 </style>
-        <div class="stats-grid stats-grid-dash">
-        <div class="stat-card">
-            <div class="stat-card-icon" style="background: linear-gradient(180deg, #60a5fa, #2563eb);">
-                <i data-lucide="package"></i>
-            </div>
-            <div class="stat-card-content">
-                <h3>Доступно</h3>
-                <div class="stat-value" id="updates-count">—</div>
-                <p class="stat-subtitle">пакетов</p>
-            </div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-card-icon" style="background: linear-gradient(180deg, #f87171, #dc2626);">
-                <i data-lucide="shield-alert"></i>
-            </div>
-            <div class="stat-card-content">
-                <h3>Критические</h3>
-                <div class="stat-value" id="security-updates-count">—</div>
-                <p class="stat-subtitle">security</p>
+
+<div class="updates-page">
+    <div class="upd-stats">
+        <div class="upd-stat">
+            <div class="upd-stat-icon blue"><i data-lucide="package"></i></div>
+            <div class="upd-stat-content">
+                <p class="upd-stat-label">Доступно</p>
+                <div class="upd-stat-value" id="updates-count">—</div>
+                <p class="upd-stat-sub">пакетов</p>
             </div>
         </div>
-        <div class="stat-card">
-            <div class="stat-card-icon" style="background: linear-gradient(180deg, #38bdf8, #0284c7);">
-                <i data-lucide="clock"></i>
+        <div class="upd-stat">
+            <div class="upd-stat-icon red"><i data-lucide="shield-alert"></i></div>
+            <div class="upd-stat-content">
+                <p class="upd-stat-label">Критические</p>
+                <div class="upd-stat-value" id="security-updates-count">—</div>
+                <p class="upd-stat-sub">security</p>
             </div>
-            <div class="stat-card-content">
-                <h3>Проверка</h3>
-                <div class="stat-value" id="last-check">—</div>
-                <p class="stat-subtitle">последний запуск</p>
+        </div>
+        <div class="upd-stat">
+            <div class="upd-stat-icon cyan"><i data-lucide="clock"></i></div>
+            <div class="upd-stat-content">
+                <p class="upd-stat-label">Проверка</p>
+                <div class="upd-stat-value" id="last-check">—</div>
+                <p class="upd-stat-sub">последний запуск</p>
             </div>
         </div>
     </div>
 
-    <div class="card" style="margin-top: 24px;">
-        <div class="card-header">
-            <div class="card-title">
+    <div class="card">
+        <div class="upd-head">
+            <div class="upd-heading">
                 <i data-lucide="clock"></i>
-                <span>Автообновления пакетов</span>
+                <h2>Автообновления пакетов</h2>
             </div>
-            <div class="card-actions">
-                <label style="display:inline-flex;align-items:center;gap:6px;">
-                    <input type="checkbox" id="auto-updates-enabled"> Включено
-                </label>
-                <input type="time" id="auto-updates-time" class="compact-select" value="04:00" title="Время ежедневного запуска">
-                <label style="display:inline-flex;align-items:center;gap:6px;">
-                    <input type="checkbox" id="auto-updates-security-only"> Только security
-                </label>
+            <div class="upd-head-actions">
                 <button class="primary" type="button" id="auto-updates-save">
                     <i data-lucide="save"></i> Сохранить
                 </button>
             </div>
         </div>
-        <p class="stat-subtitle" id="auto-updates-meta" style="margin: 0 16px 12px;">Загрузка...</p>
+        <div class="upd-auto-grid">
+            <label class="upd-check">
+                <input type="checkbox" id="auto-updates-enabled"> Включено
+            </label>
+            <label class="upd-check">
+                Время <input type="time" id="auto-updates-time" value="04:00" title="Время ежедневного запуска">
+            </label>
+            <label class="upd-check">
+                <input type="checkbox" id="auto-updates-security-only"> Только security
+            </label>
+        </div>
+        <p class="upd-sub" id="auto-updates-meta">Загрузка...</p>
     </div>
 
-    <div class="card" style="margin-top: 24px;">
-        <div class="card-header">
-            <div class="card-title">
+    <div class="card">
+        <div class="upd-head">
+            <div class="upd-heading">
                 <i data-lucide="bot"></i>
-                <span>Агенты HostMonitor</span>
+                <h2>Агенты HostMonitor</h2>
             </div>
-            <div class="card-actions">
+            <div class="upd-head-actions">
                 <button class="btn-outline" type="button" id="agent-check-btn" onclick="checkAgentUpdates()">
                     <i data-lucide="search"></i> Проверить агенты
                 </button>
@@ -112,7 +354,7 @@ render_layout_start('Обновления системы', 'updates');
                 </button>
             </div>
         </div>
-        <p class="stat-subtitle" id="agent-desired-label" style="margin: 0 16px 12px;">Целевая версия: —</p>
+        <p class="upd-sub" id="agent-desired-label">Целевая версия: —</p>
         <div class="table-container">
             <table>
                 <thead>
@@ -126,46 +368,42 @@ render_layout_start('Обновления системы', 'updates');
                     </tr>
                 </thead>
                 <tbody id="agent-updates-tbody">
-                    <tr>
-                        <td colspan="6" class="text-center">Загрузка...</td>
-                    </tr>
+                    <tr><td colspan="6" class="text-center">Загрузка...</td></tr>
                 </tbody>
             </table>
         </div>
     </div>
 
-    <div class="compact-filters" style="margin-top: 24px;">
-        <select id="nodeFilter" class="compact-select">
-            <option value="">Все ноды</option>
-        </select>
-        <select id="priorityFilter" class="compact-select">
-            <option value="">Все приоритеты</option>
-            <option value="security">Критические</option>
-            <option value="important">Важные</option>
-            <option value="normal">Обычные</option>
-        </select>
-        <div class="compact-search">
-            <input type="text" id="updates-search" placeholder="Поиск пакета...">
-        </div>
-    </div>
-
-    <div id="updates-warnings" class="updates-warnings" hidden></div>
-
-    <div class="card" style="margin-top: 24px;">
-        <div class="card-header">
-            <div class="card-title">
+    <div class="card">
+        <div class="upd-head">
+            <div class="upd-heading">
                 <i data-lucide="package"></i>
-                <span>Доступные обновления пакетов</span>
+                <h2>Доступные обновления пакетов</h2>
             </div>
-            <div class="card-actions">
-                <button class="primary" onclick="checkUpdates()">
+            <div class="upd-head-actions">
+                <button class="primary" type="button" onclick="checkUpdates()">
                     <i data-lucide="refresh-cw"></i> Проверить обновления
                 </button>
-                <button class="btn-outline" onclick="installUpdates()" id="install-btn" disabled>
+                <button class="btn-outline" type="button" onclick="installUpdates()" id="install-btn" disabled>
                     <i data-lucide="download"></i> Установить выбранные
                 </button>
             </div>
         </div>
+        <div class="upd-toolbar">
+            <select id="nodeFilter" class="compact-select">
+                <option value="">Все ноды</option>
+            </select>
+            <select id="priorityFilter" class="compact-select">
+                <option value="">Все приоритеты</option>
+                <option value="security">Критические</option>
+                <option value="important">Важные</option>
+                <option value="normal">Обычные</option>
+            </select>
+            <div class="compact-search">
+                <input type="text" id="updates-search" placeholder="Поиск пакета...">
+            </div>
+        </div>
+        <div id="updates-warnings" class="updates-warnings" hidden></div>
         <div class="table-container">
             <table>
                 <thead>
@@ -180,24 +418,19 @@ render_layout_start('Обновления системы', 'updates');
                     </tr>
                 </thead>
                 <tbody id="updates-tbody">
-                    <tr>
-                        <td colspan="7" class="text-center">Нажмите "Проверить обновления" для начала</td>
-                    </tr>
+                    <tr><td colspan="7" class="text-center">Нажмите «Проверить обновления» для начала</td></tr>
                 </tbody>
             </table>
         </div>
     </div>
 
-    <div class="card" style="margin-top: 24px;">
-        <div class="card-header">
-            <div class="card-title">
-                <i data-lucide="package"></i>
-                <span>Установленные пакеты и версии</span>
+    <div class="card">
+        <div class="upd-head">
+            <div class="upd-heading">
+                <i data-lucide="list"></i>
+                <h2>Установленные пакеты и версии</h2>
             </div>
-            <div class="card-actions">
-                <select id="packages-node-filter" class="compact-select" style="margin-right: 8px;">
-                    <option value="">Выберите ноду</option>
-                </select>
+            <div class="upd-head-actions">
                 <button class="primary" type="button" id="packages-request-btn" onclick="requestPackages()">
                     <i data-lucide="send"></i> Запросить с ноды
                 </button>
@@ -209,12 +442,15 @@ render_layout_start('Обновления системы', 'updates');
                 </button>
             </div>
         </div>
-        <p class="stat-subtitle" id="packages-meta" style="margin: 0 16px 12px;">
-            Выберите ноду и запросите список установленных пакетов.
-        </p>
-        <div class="compact-search" style="margin: 0 16px 12px;">
-            <input type="text" id="packages-search" placeholder="Поиск по имени пакета или версии...">
+        <div class="upd-toolbar">
+            <select id="packages-node-filter" class="compact-select">
+                <option value="">Выберите ноду</option>
+            </select>
+            <div class="compact-search">
+                <input type="text" id="packages-search" placeholder="Поиск по имени пакета или версии...">
+            </div>
         </div>
+        <p class="upd-sub" id="packages-meta">Выберите ноду и запросите список установленных пакетов.</p>
         <div id="packages-warning" class="updates-warnings" hidden></div>
         <div class="table-container">
             <table>
@@ -227,33 +463,31 @@ render_layout_start('Обновления системы', 'updates');
                     </tr>
                 </thead>
                 <tbody id="packages-tbody">
-                    <tr>
-                        <td colspan="4" class="text-center">Выберите ноду</td>
-                    </tr>
+                    <tr><td colspan="4" class="text-center">Выберите ноду</td></tr>
                 </tbody>
             </table>
         </div>
     </div>
 
-    <div class="card" style="margin-top: 24px;">
-        <div class="card-header">
-            <div class="card-title">
+    <div class="card">
+        <div class="upd-head">
+            <div class="upd-heading">
                 <i data-lucide="history"></i>
-                <span>История обновлений</span>
+                <h2>История обновлений</h2>
             </div>
-            <div class="card-actions">
-                <select id="history-node-filter" class="compact-select" style="margin-right: 8px;">
-                    <option value="">Все ноды</option>
-                </select>
-                <select id="history-status-filter" class="compact-select" style="margin-right: 8px;">
-                    <option value="">Все результаты</option>
-                    <option value="success">Успешные</option>
-                    <option value="failed">Ошибки</option>
-                </select>
-                <button class="btn-outline" onclick="loadHistory()">
-                    <i data-lucide="refresh-cw"></i> Обновить
-                </button>
-            </div>
+        </div>
+        <div class="upd-toolbar">
+            <select id="history-node-filter" class="compact-select">
+                <option value="">Все ноды</option>
+            </select>
+            <select id="history-status-filter" class="compact-select">
+                <option value="">Все результаты</option>
+                <option value="success">Успешные</option>
+                <option value="failed">Ошибки</option>
+            </select>
+            <button class="btn-outline" type="button" onclick="loadHistory()">
+                <i data-lucide="refresh-cw"></i> Обновить
+            </button>
         </div>
         <div class="table-container">
             <table>
@@ -268,15 +502,13 @@ render_layout_start('Обновления системы', 'updates');
                     </tr>
                 </thead>
                 <tbody id="updates-history-tbody">
-                    <tr>
-                        <td colspan="6" class="text-center">Нет данных</td>
-                    </tr>
+                    <tr><td colspan="6" class="text-center">Нет данных</td></tr>
                 </tbody>
             </table>
         </div>
     </div>
 
     <div class="toast hidden" id="toast"></div>
+</div>
 <?php
 render_layout_end(['/frontend/js/updates.js']);
-
