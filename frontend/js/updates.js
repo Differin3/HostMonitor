@@ -123,7 +123,17 @@ async function loadAutoUpdates() {
         const timeInput = document.getElementById('auto-updates-time');
         if (enabledBox) enabledBox.checked = enabled;
         if (securityBox) securityBox.checked = securityOnly;
-        if (timeInput) timeInput.value = time;
+        if (timeInput) {
+            // Если в настройке сохранено нестандартное время (не кратно 15 мин),
+            // добавляем его в список, чтобы select не сбросил значение.
+            if (timeInput.tagName === 'SELECT' && time && !Array.from(timeInput.options).some((o) => o.value === time)) {
+                const opt = document.createElement('option');
+                opt.value = time;
+                opt.textContent = time;
+                timeInput.appendChild(opt);
+            }
+            timeInput.value = time;
+        }
         if (meta) {
             meta.textContent = (enabled ? `Ежедневно в ${time}` : `Выключено · время ${time}`)
                 + ` (${tz})`

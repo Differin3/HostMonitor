@@ -249,12 +249,32 @@ render_layout_start('Обновления системы', 'updates');
     font-size: 13px;
     white-space: nowrap;
 }
-.updates-page .upd-field input[type="time"] {
-    width: 104px;
+.updates-page .upd-field .upd-time-select {
+    width: 96px;
+    min-width: 96px;
     height: 34px;
     margin: 0;
-    padding: 0 8px;
+    padding: 0 30px 0 10px;
     font-size: 13px;
+    color: var(--text-primary);
+    color-scheme: dark;
+    background-color: rgba(0, 0, 0, 0.28);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    -webkit-appearance: none;
+    appearance: none;
+    cursor: pointer;
+}
+.updates-page .upd-field .upd-time-select:focus {
+    border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+}
+.updates-page .upd-field .upd-time-select option {
+    padding: 6px 10px;
+    background-color: #18181c;
+    color: var(--text-primary);
 }
 .updates-page .upd-check {
     display: inline-flex;
@@ -270,13 +290,6 @@ render_layout_start('Обновления системы', 'updates');
     height: 16px;
     margin: 0;
     accent-color: var(--accent);
-}
-.updates-page .upd-check input[type="time"] {
-    width: 112px;
-    height: 34px;
-    margin: 0;
-    padding: 0 10px;
-    font-size: 13px;
 }
 .updates-page .upd-toolbar {
     display: flex;
@@ -386,7 +399,7 @@ render_layout_start('Обновления системы', 'updates');
     .updates-page .upd-sub,
     .updates-page .upd-toolbar { padding-left: 14px; padding-right: 14px; }
     .updates-page .upd-toolbar select,
-    .updates-page .upd-check input[type="time"] { flex: 1 1 140px; max-width: none; }
+    .updates-page .upd-field .upd-time-select { flex: 1 1 140px; max-width: none; }
     .updates-page .upd-toolbar .compact-search { flex: 1 1 100%; min-width: 0; }
     .updates-page .updates-warnings { margin-left: 14px; margin-right: 14px; }
 }
@@ -436,7 +449,12 @@ render_layout_start('Обновления системы', 'updates');
                     <span>Включено</span>
                 </label>
                 <label class="upd-field">
-                    Время <input type="time" id="auto-updates-time" value="04:00" title="Время ежедневного запуска">
+                    Время
+                    <select id="auto-updates-time" class="upd-time-select" title="Время ежедневного запуска">
+<?php for ($mins = 0; $mins < 24 * 60; $mins += 15): ?>
+                        <option value="<?= sprintf('%02d:%02d', intdiv($mins, 60), $mins % 60) ?>"<?= $mins === 240 ? ' selected' : '' ?>><?= sprintf('%02d:%02d', intdiv($mins, 60), $mins % 60) ?></option>
+<?php endfor; ?>
+                    </select>
                 </label>
                 <label class="upd-check">
                     <input type="checkbox" id="auto-updates-security-only"> Только security
