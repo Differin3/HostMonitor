@@ -429,6 +429,9 @@ class TransportMixin:
                 _log(f'Batch install {len(safe)} packages via apt-get')
                 ok_all = True
                 try:
+                    # Индексы apt могли устареть после проверки обновлений:
+                    # старые версии пакетов исчезают из зеркала (404).
+                    self.refresh_apt_lists_if_stale()
                     # Один apt-get на всю пачку (быстрее, чем по одному).
                     # noninteractive + force-confdef/confold: без них dpkg в
                     # non-tty молча сохраняет старый conffile либо падает на

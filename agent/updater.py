@@ -26,6 +26,39 @@ class UpdaterMixin:
     # проверка просто обрывалась таймаутом.
     APT_UPDATE_TIMEOUT = 90
 
+    def refresh_apt_lists_if_stale(self, max_age: int = 180) -> bool:
+        """Обновить индексы apt перед установкой, если они давно не обновлялись.
+
+        Между «Проверить обновления» и установкой репозиторий успевает
+        переиндексироваться: старые версии пакетов исчезают, и apt получает
+        404 Not Found. Перед install обновляем списки (не чаще раза в max_age
+        секунд), иначе повторяется ошибка вида «Failed to fetch ... 404».
+        """
+        now = time.time()
+        if now - float(getattr(self, '_apt_lists_refreshed_at', 0) or 0) < max_age:
+            return True
+        try:
+            res = subprocess.run(
+                [*apt_prefix(), 'apt-get', 'update'],
+                capture_output=True,
+                text=True,
+                timeout=self.APT_UPDATE_TIMEOUT,
+                check=False,
+                env=apt_env(),
+            )
+            if res.returncode == 0:
+                self._apt_lists_refreshed_at = now
+                _log("apt lists refreshed before install")
+                return True
+            _log(f"apt-get update before install failed: {self._apt_error_line(res)}")
+        except subprocess.TimeoutExpired:
+            _log(f"apt-get update before install: таймаут {self.APT_UPDATE_TIMEOUT} с")
+        except FileNotFoundError:
+            _log("apt-get not found before install")
+        except Exception as e:
+            _log(f"apt-get update before install exception: {e}")
+        return False
+
     def _apt_error_line(self, proc) -> str:
         """Короткая причина сбоя apt — её панель показывает в UI.
 
@@ -311,6 +344,8 @@ class UpdaterMixin:
             if update_result.returncode != 0:
                 self.last_updates_error = self._apt_error_line(update_result)
                 _log(f"apt-get update failed ({update_result.returncode}): {self.last_updates_error}")
+            else:
+                self._apt_lists_refreshed_at = time.time()
         except subprocess.TimeoutExpired:
             self.last_updates_error = f'apt-get update: таймаут {self.APT_UPDATE_TIMEOUT} с'
             _log(self.last_updates_error)
@@ -399,6 +434,9 @@ class UpdaterMixin:
         
         try:
             _log(f"Running: apt-get install -y {package}")
+            # Индексы могли устареть между проверкой и установкой: старые
+            # версии из списка обновлений уже удалены из зеркала (404).
+            self.refresh_apt_lists_if_stale()
             result = subprocess.run(
                 [*apt_prefix(), 'apt-get', 'install', '-y', *self.APT_INSTALL_OPTS, package],
                 capture_output=True,
