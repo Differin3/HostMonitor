@@ -356,16 +356,27 @@ function upnp_prune_missing(PDO $pdo, int $nodeId, array $devices): void
             $udns[] = $udn;
         }
     }
-    // Удаляем через общий помощник, чтобы вместе с устройством ушли
-    // его сервисы и port mapping (в старых установках нет FK ON DELETE CASCADE).
+    // Не удаляем устройство при первом же пропуске в SSDP/LLDP-скане:
+    // BMC/роутеры нередко отвечают не на каждый запрос и иначе «мигают»
+    // на карте (пропадают и появляются с новым id). Убираем только после
+    // длительного отсутствия.
+    $graceMinutes = 30;
     try {
         if (!$udns) {
-            $stmt = $pdo->prepare('SELECT id FROM upnp_devices WHERE node_id = ?');
+            $stmt = $pdo->prepare(
+                "SELECT id FROM upnp_devices
+                 WHERE node_id = ?
+                   AND (last_seen IS NULL OR last_seen < DATE_SUB(NOW(), INTERVAL {$graceMinutes} MINUTE))"
+            );
             $stmt->execute([$nodeId]);
         } else {
             $in = implode(',', array_fill(0, count($udns), '?'));
             $params = array_merge([$nodeId], $udns);
-            $stmt = $pdo->prepare("SELECT id FROM upnp_devices WHERE node_id = ? AND udn NOT IN ($in)");
+            $stmt = $pdo->prepare(
+                "SELECT id FROM upnp_devices
+                 WHERE node_id = ? AND udn NOT IN ($in)
+                   AND (last_seen IS NULL OR last_seen < DATE_SUB(NOW(), INTERVAL {$graceMinutes} MINUTE))"
+            );
             $stmt->execute($params);
         }
         $ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
