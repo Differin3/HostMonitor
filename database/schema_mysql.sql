@@ -589,10 +589,13 @@ CREATE TABLE IF NOT EXISTS upnp_devices (
     hardware_version VARCHAR(255) DEFAULT NULL,
     wan_link VARCHAR(50) DEFAULT NULL,
     extra TEXT DEFAULT NULL,
+    deleted_at TIMESTAMP NULL DEFAULT NULL,
+    deleted_reason VARCHAR(20) DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uniq_node_udn (node_id, udn),
     INDEX idx_node_id (node_id),
     INDEX idx_last_seen (last_seen),
+    INDEX idx_deleted_at (deleted_at),
     FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS upnp_services (

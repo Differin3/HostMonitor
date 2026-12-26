@@ -18,6 +18,11 @@ const els = {
     detailsBody: document.getElementById('upnp-details-body'),
     detailsTitle: document.getElementById('upnp-details-title'),
     detailsClose: document.getElementById('upnp-details-close'),
+    deletedOpen: document.getElementById('upnp-deleted-open'),
+    deletedCount: document.getElementById('upnp-deleted-count'),
+    deletedModal: document.getElementById('upnp-deleted-modal'),
+    deletedBody: document.getElementById('upnp-deleted-body'),
+    deletedClose: document.getElementById('upnp-deleted-close'),
 };
 
 const formatBytes = (n) => {
@@ -158,6 +163,7 @@ async function load() {
         fetchJson(`${API_BASE}/nodes.php`).catch(() => ({ nodes: [] })),
     ]);
     allDevices = upnp.devices || [];
+    if (els.deletedCount) els.deletedCount.textContent = String(upnp.deleted_count || 0);
     allNodes = nodes.nodes || nodes.data || [];
     const prev = els.nodeFilter.value;
     els.nodeFilter.innerHTML = '<option value="">Все ноды</option>' + allNodes.map((n) => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.name)}</option>`).join('');
@@ -190,7 +196,7 @@ function closeModal() {
 async function deleteDevice(deviceId) {
     if (!deviceId) return;
     const ok = await window.showConfirm(
-        'Удалить устройство из списка UPnP? Если оно всё ещё доступно, агент вернёт его при следующем скане.',
+        'Удалить устройство из списка UPnP? Оно попадёт в раздел «Удалённые», откуда его можно восстановить.',
         'UPnP',
         'danger'
     );
@@ -357,6 +363,84 @@ function closeDetails() {
     setTimeout(() => els.detailsModal.classList.add('hidden'), 180);
 }
 
+function deletedReasonLabel(reason) {
+    if (reason === 'manual') return 'удалено вручную';
+    if (reason === 'missing') return 'не найдено при скане';
+    return 'удалено';
+}
+
+function formatDeletedAt(value) {
+    if (!value) return '—';
+    const d = new Date(String(value).replace(' ', 'T'));
+    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('ru-RU');
+}
+
+async function loadDeletedDevices() {
+    if (!els.deletedBody) return;
+    els.deletedBody.innerHTML = '<p class="text-muted">Загрузка...</p>';
+    try {
+        const result = await fetchJson(`${API_BASE}/upnp.php?action=deleted`);
+        const list = result.devices || [];
+        if (!list.length) {
+            els.deletedBody.innerHTML = '<p class="text-muted">Удалённых устройств нет.</p>';
+            return;
+        }
+        els.deletedBody.innerHTML = `
+            <div class="table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Устройство</th>
+                            <th>IP</th>
+                            <th>Нода</th>
+                            <th>Когда удалено</th>
+                            <th>Причина</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${list.map((d) => {
+                            const title = d.friendly_name || d.model_name || d.udn || 'Без названия';
+                            const sub = [d.manufacturer, d.model_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ');
+                            return `
+                                <tr>
+                                    <td>
+                                        <strong>${escapeHtml(title)}</strong>
+                                        ${sub ? `<div class="text-muted" style="font-size:12px;">${escapeHtml(sub)}</div>` : ''}
+                                    </td>
+                                    <td>${escapeHtml(d.host || '—')}</td>
+                                    <td>${escapeHtml(d.node_name || 'panel')}</td>
+                                    <td>${escapeHtml(formatDeletedAt(d.deleted_at))}</td>
+                                    <td>${escapeHtml(deletedReasonLabel(d.deleted_reason))}</td>
+                                    <td style="text-align:right;">
+                                        <button class="btn-outline btn-sm" type="button" data-restore-device="${escapeHtml(d.id)}">
+                                            <i data-lucide="rotate-ccw"></i> Восстановить
+                                        </button>
+                                    </td>
+                                </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    } catch (e) {
+        els.deletedBody.innerHTML = `<p class="text-danger">${escapeHtml(e.message)}</p>`;
+    }
+}
+
+function openDeleted() {
+    if (!els.deletedModal) return;
+    els.deletedModal.classList.remove('hidden');
+    els.deletedModal.classList.add('active');
+    loadDeletedDevices();
+}
+
+function closeDeleted() {
+    if (!els.deletedModal) return;
+    els.deletedModal.classList.remove('active');
+    setTimeout(() => els.deletedModal.classList.add('hidden'), 180);
+}
+
 els.vendorFilter?.addEventListener('change', render);
 els.search?.addEventListener('input', render);
 els.nodeFilter?.addEventListener('change', render);
@@ -444,6 +528,27 @@ els.detailsBody?.addEventListener('click', async (event) => {
     if (!btn) return;
     await deleteDevice(btn.getAttribute('data-del-device'));
 });
+els.deletedOpen?.addEventListener('click', openDeleted);
+els.deletedClose?.addEventListener('click', closeDeleted);
+els.deletedBody?.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-restore-device]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+        await fetchJson(`${API_BASE}/upnp.php?action=restore-device`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device_id: Number(btn.getAttribute('data-restore-device')) }),
+        });
+        window.showToast?.('Устройство восстановлено', 'success');
+        await loadDeletedDevices();
+        await load();
+    } catch (e) {
+        window.showToast?.(e.message, 'error');
+        btn.disabled = false;
+    }
+});
+
 els.form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const fd = new FormData(els.form);

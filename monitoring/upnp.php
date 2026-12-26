@@ -32,6 +32,7 @@ render_layout_start(
             </select>
         </div>
         <button class="primary" type="button" id="upnp-scan-node"><i data-lucide="refresh-cw"></i> Скан через агент</button>
+        <button class="btn-outline" type="button" id="upnp-deleted-open"><i data-lucide="trash-2"></i> Удалённые <span id="upnp-deleted-count">0</span></button>
     </div>
 
     <div class="stats-grid" id="upnp-stats">
@@ -114,6 +115,16 @@ render_layout_start(
                 <button class="modal-close" type="button" id="upnp-details-close"><i data-lucide="x"></i></button>
             </div>
             <div class="modal-body upnp-dev-body" id="upnp-details-body"></div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="upnp-deleted-modal">
+        <div class="modal-content" style="max-width: 760px;">
+            <div class="modal-header">
+                <h2>Удалённые устройства</h2>
+                <button class="modal-close" type="button" id="upnp-deleted-close"><i data-lucide="x"></i></button>
+            </div>
+            <div class="modal-body" id="upnp-deleted-body"></div>
         </div>
     </div>
 <?php

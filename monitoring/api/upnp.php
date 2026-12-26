@@ -54,10 +54,13 @@ function upnp_ensure_schema(PDO $pdo): void
         hardware_version VARCHAR(255) DEFAULT NULL,
         wan_link VARCHAR(50) DEFAULT NULL,
         extra TEXT DEFAULT NULL,
+        deleted_at TIMESTAMP NULL DEFAULT NULL,
+        deleted_reason VARCHAR(20) DEFAULT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE KEY uniq_node_udn (node_id, udn),
         INDEX idx_node_id (node_id),
-        INDEX idx_last_seen (last_seen)
+        INDEX idx_last_seen (last_seen),
+        INDEX idx_deleted_at (deleted_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 
     try {
@@ -114,6 +117,30 @@ function upnp_ensure_schema(PDO $pdo): void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     if (function_exists('schema_marker_touch')) {
         schema_marker_touch('upnp');
+    }
+}
+
+function upnp_ensure_archive_schema(PDO $pdo): void
+{
+    if (function_exists('schema_marker_fresh') && schema_marker_fresh('upnp_archive')) {
+        return;
+    }
+    if (function_exists('schema_short_lock')) {
+        schema_short_lock($pdo);
+    }
+    foreach ([
+        'ALTER TABLE upnp_devices ADD COLUMN deleted_at TIMESTAMP NULL DEFAULT NULL',
+        'ALTER TABLE upnp_devices ADD COLUMN deleted_reason VARCHAR(20) DEFAULT NULL',
+        'ALTER TABLE upnp_devices ADD INDEX idx_deleted_at (deleted_at)',
+    ] as $sql) {
+        try {
+            $pdo->exec($sql);
+        } catch (Exception $e) {
+            // Колонка/индекс уже есть.
+        }
+    }
+    if (function_exists('schema_marker_touch')) {
+        schema_marker_touch('upnp_archive');
     }
 }
 
@@ -220,6 +247,23 @@ function upnp_save_devices(PDO $pdo, ?int $nodeId, array $devices): int
         ON DUPLICATE KEY UPDATE internal_port=VALUES(internal_port), internal_client=VALUES(internal_client),
             enabled=VALUES(enabled), description=VALUES(description), lease_duration=VALUES(lease_duration), updated_at=NOW()");
 
+    // Удалённые вручную устройства лежат в архиве (deleted_at) и не должны
+    // автоматически воскресать при следующем скане агента.
+    $archivedUdns = [];
+    try {
+        foreach ($pdo->query("SELECT udn FROM upnp_devices WHERE deleted_at IS NOT NULL")->fetchAll(PDO::FETCH_COLUMN) as $archivedUdn) {
+            $archivedUdn = strtolower(trim((string)$archivedUdn));
+            if (strpos($archivedUdn, '::') !== false) {
+                $archivedUdn = explode('::', $archivedUdn, 2)[0];
+            }
+            if ($archivedUdn !== '') {
+                $archivedUdns[$archivedUdn] = true;
+            }
+        }
+    } catch (Throwable $e) {
+        $archivedUdns = [];
+    }
+
     foreach ($devices as $device) {
         if (!is_array($device)) {
             continue;
@@ -231,6 +275,9 @@ function upnp_save_devices(PDO $pdo, ?int $nodeId, array $devices): int
         // uuid:xxx::urn:schemas... → uuid:xxx (иначе одно устройство даёт много ключей)
         if (strpos($udn, '::') !== false) {
             $udn = explode('::', $udn, 2)[0];
+        }
+        if (isset($archivedUdns[strtolower($udn)])) {
+            continue;
         }
         $device = upnp_enrich_identity($device);
         $portsJson = null;
@@ -352,6 +399,9 @@ function upnp_prune_missing(PDO $pdo, int $nodeId, array $devices): void
             continue;
         }
         $udn = trim((string)($device['udn'] ?? ''));
+        if (strpos($udn, '::') !== false) {
+            $udn = explode('::', $udn, 2)[0];
+        }
         if ($udn !== '') {
             $udns[] = $udn;
         }
@@ -365,7 +415,7 @@ function upnp_prune_missing(PDO $pdo, int $nodeId, array $devices): void
         if (!$udns) {
             $stmt = $pdo->prepare(
                 "SELECT id FROM upnp_devices
-                 WHERE node_id = ?
+                 WHERE node_id = ? AND deleted_at IS NULL
                    AND (last_seen IS NULL OR last_seen < DATE_SUB(NOW(), INTERVAL {$graceMinutes} MINUTE))"
             );
             $stmt->execute([$nodeId]);
@@ -374,17 +424,39 @@ function upnp_prune_missing(PDO $pdo, int $nodeId, array $devices): void
             $params = array_merge([$nodeId], $udns);
             $stmt = $pdo->prepare(
                 "SELECT id FROM upnp_devices
-                 WHERE node_id = ? AND udn NOT IN ($in)
+                 WHERE node_id = ? AND udn NOT IN ($in) AND deleted_at IS NULL
                    AND (last_seen IS NULL OR last_seen < DATE_SUB(NOW(), INTERVAL {$graceMinutes} MINUTE))"
             );
             $stmt->execute($params);
         }
         $ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
         if ($ids) {
-            upnp_delete_devices($pdo, $ids);
+            upnp_archive_devices($pdo, $ids, 'missing');
         }
     } catch (Throwable $e) {
         // Не роняем приём снимка из-за уборки устаревших записей.
+    }
+}
+
+function upnp_archive_devices(PDO $pdo, array $ids, string $reason = 'manual'): int
+{
+    $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static function ($id) {
+        return $id > 0;
+    })));
+    if (!$ids) {
+        return 0;
+    }
+    $in = implode(',', array_fill(0, count($ids), '?'));
+    try {
+        $stmt = $pdo->prepare(
+            "UPDATE upnp_devices
+             SET deleted_at = NOW(), deleted_reason = ?
+             WHERE id IN ($in) AND deleted_at IS NULL"
+        );
+        $stmt->execute(array_merge([$reason], $ids));
+        return $stmt->rowCount();
+    } catch (Throwable $e) {
+        return 0;
     }
 }
 
@@ -420,16 +492,32 @@ function upnp_unpack_extra(array $device): array
 
 try {
     upnp_ensure_schema($pdo);
+    upnp_ensure_archive_schema($pdo);
     // Убираем UPnP-устройства, оставшиеся от уже удалённых нод.
     upnp_cleanup_orphans($pdo);
     $action = $_GET['action'] ?? null;
 
     if ($method === 'GET') {
+        if ($action === 'deleted') {
+            $stmt = $pdo->query("SELECT d.*, COALESCE(n.name, 'panel') as node_name
+                FROM upnp_devices d
+                LEFT JOIN nodes n ON n.id = d.node_id
+                WHERE d.deleted_at IS NOT NULL
+                ORDER BY d.deleted_at DESC, d.friendly_name ASC");
+            $archived = [];
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $row = upnp_unpack_extra(upnp_enrich_identity($row));
+                $row['online'] = false;
+                $archived[] = $row;
+            }
+            echo json_encode(['devices' => $archived]);
+            exit;
+        }
         $nodeId = isset($_GET['node_id']) ? (int)$_GET['node_id'] : null;
         $sql = "SELECT d.*, COALESCE(n.name, 'panel') as node_name
                 FROM upnp_devices d
                 LEFT JOIN nodes n ON n.id = d.node_id
-                WHERE 1=1";
+                WHERE d.deleted_at IS NULL";
         $params = [];
         if ($nodeId) {
             $sql .= " AND d.node_id = ?";
@@ -539,7 +627,13 @@ try {
             return strcasecmp((string)($a['friendly_name'] ?? ''), (string)($b['friendly_name'] ?? ''));
         });
 
-        echo json_encode(['devices' => $clean]);
+        $deletedCount = 0;
+        try {
+            $deletedCount = (int)$pdo->query("SELECT COUNT(*) FROM upnp_devices WHERE deleted_at IS NOT NULL")->fetchColumn();
+        } catch (Throwable $e) {
+            $deletedCount = 0;
+        }
+        echo json_encode(['devices' => $clean, 'deleted_count' => $deletedCount]);
         exit;
     }
 
@@ -596,11 +690,47 @@ try {
                 $dup->execute([$udn, $udn . '::%']);
                 $ids = array_merge($ids, $dup->fetchAll(PDO::FETCH_COLUMN));
             }
-            $deleted = upnp_delete_devices($pdo, $ids);
+            $deleted = upnp_archive_devices($pdo, $ids, 'manual');
             if ($deleted === 0) {
                 json_error('Device not found', 404);
             }
             echo json_encode(['success' => true, 'deleted' => $deleted]);
+            exit;
+        }
+
+        if ($action === 'restore-device') {
+            if ($nodeInfo) {
+                json_error('Only panel users can restore UPnP devices', 403);
+            }
+            $deviceId = (int)($data['device_id'] ?? 0);
+            if ($deviceId <= 0) {
+                json_error('device_id required');
+            }
+            $stmt = $pdo->prepare("SELECT id, udn FROM upnp_devices WHERE id = ?");
+            $stmt->execute([$deviceId]);
+            $device = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$device) {
+                json_error('Device not found', 404);
+            }
+            $ids = [$deviceId];
+            $udn = trim((string)($device['udn'] ?? ''));
+            if (strpos($udn, '::') !== false) {
+                $udn = explode('::', $udn, 2)[0];
+            }
+            if ($udn !== '') {
+                $dup = $pdo->prepare("SELECT id FROM upnp_devices WHERE LOWER(udn) = LOWER(?) OR LOWER(udn) LIKE LOWER(?)");
+                $dup->execute([$udn, $udn . '::%']);
+                $ids = array_merge($ids, $dup->fetchAll(PDO::FETCH_COLUMN));
+            }
+            $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+            $in = implode(',', array_fill(0, count($ids), '?'));
+            $upd = $pdo->prepare(
+                "UPDATE upnp_devices
+                 SET deleted_at = NULL, deleted_reason = NULL, last_seen = NOW()
+                 WHERE id IN ($in)"
+            );
+            $upd->execute($ids);
+            echo json_encode(['success' => true, 'restored' => $upd->rowCount()]);
             exit;
         }
 
@@ -646,7 +776,7 @@ try {
         }
         if (!empty($data['gone'])) {
             $udns = is_array($data['gone']) ? $data['gone'] : [$data['gone']];
-            $stmt = $pdo->prepare("UPDATE upnp_devices SET last_seen = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE node_id = ? AND udn = ?");
+            $stmt = $pdo->prepare("UPDATE upnp_devices SET last_seen = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE node_id = ? AND udn = ? AND deleted_at IS NULL");
             foreach ($udns as $udn) {
                 $udn = trim((string)$udn);
                 if ($udn === '') {
