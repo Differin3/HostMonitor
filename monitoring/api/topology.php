@@ -630,7 +630,8 @@ try {
         $upnp = topo_dedupe_upnp($pdo->query(
             "SELECT d.* FROM upnp_devices d
              LEFT JOIN nodes n ON n.id = d.node_id
-             WHERE d.node_id IS NULL OR d.node_id = 0 OR n.id IS NOT NULL"
+             WHERE d.deleted_at IS NULL
+               AND (d.node_id IS NULL OR d.node_id = 0 OR n.id IS NOT NULL)"
         )->fetchAll(PDO::FETCH_ASSOC) ?: []);
     } catch (Exception $e) {
         $upnp = [];
