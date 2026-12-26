@@ -144,31 +144,117 @@ render_layout_start('Обновления системы', 'updates');
     overflow: visible;
     text-overflow: clip;
 }
-.updates-page .upd-auto-card {
-    width: fit-content;
-    max-width: 780px;
-    align-self: flex-start;
-    padding: 14px 18px;
-}
-.updates-page .upd-auto-row {
+.updates-page .upd-auto-card { padding: 14px 18px; }
+.updates-page .upd-auto-main {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
     flex-wrap: wrap;
-    gap: 10px 16px;
 }
-.updates-page .upd-auto-row .upd-heading { padding-top: 0; }
-.updates-page .upd-auto-controls {
+.updates-page .upd-auto-info {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 10px 16px;
+    gap: 12px;
+    flex: 1 1 280px;
+    min-width: 0;
+}
+.updates-page .upd-auto-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 38px;
+    height: 38px;
+    border: 1px solid rgba(59, 130, 246, 0.2);
+    border-radius: 11px;
+    background: rgba(59, 130, 246, 0.12);
+    color: var(--accent);
+}
+.updates-page .upd-auto-icon i { width: 18px; height: 18px; }
+.updates-page .upd-auto-text { min-width: 0; }
+.updates-page .upd-auto-text h2 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
 }
 .updates-page .upd-auto-meta {
-    margin: 10px 0 0;
+    margin: 3px 0 0;
     color: var(--text-muted);
     font-size: 12px;
     line-height: 1.4;
     white-space: normal;
+}
+.updates-page .upd-auto-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+}
+.updates-page .upd-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-primary);
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+}
+.updates-page .upd-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+.updates-page .upd-switch-ui {
+    position: relative;
+    flex: 0 0 auto;
+    width: 34px;
+    height: 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.25);
+    transition: background 0.15s, border-color 0.15s;
+}
+.updates-page .upd-switch-ui::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #cbd5e1;
+    transition: transform 0.15s, background 0.15s;
+}
+.updates-page .upd-switch input:checked + .upd-switch-ui {
+    border-color: rgba(96, 165, 250, 0.7);
+    background: rgba(37, 99, 235, 0.85);
+}
+.updates-page .upd-switch input:checked + .upd-switch-ui::after {
+    transform: translateX(14px);
+    background: #fff;
+}
+.updates-page .upd-switch input:focus-visible + .upd-switch-ui {
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+}
+.updates-page .upd-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-primary);
+    font-size: 13px;
+    white-space: nowrap;
+}
+.updates-page .upd-field input[type="time"] {
+    width: 104px;
+    height: 34px;
+    margin: 0;
+    padding: 0 8px;
+    font-size: 13px;
 }
 .updates-page .upd-check {
     display: inline-flex;
@@ -294,7 +380,9 @@ render_layout_start('Обновления системы', 'updates');
     .updates-page { gap: 14px; }
     .updates-page .upd-head { padding: 14px 14px 8px; }
     .updates-page .upd-head-actions { width: 100%; justify-content: flex-start; }
-    .updates-page .upd-auto-card { width: 100%; max-width: none; padding: 14px; }
+    .updates-page .upd-auto-card { padding: 14px; }
+    .updates-page .upd-auto-main { align-items: flex-start; }
+    .updates-page .upd-auto-controls { width: 100%; }
     .updates-page .upd-sub,
     .updates-page .upd-toolbar { padding-left: 14px; padding-right: 14px; }
     .updates-page .upd-toolbar select,
@@ -333,27 +421,31 @@ render_layout_start('Обновления системы', 'updates');
     </div>
 
     <div class="card upd-auto-card">
-        <div class="upd-auto-row">
-            <div class="upd-heading">
-                <i data-lucide="clock"></i>
-                <h2>Автообновления пакетов</h2>
+        <div class="upd-auto-main">
+            <div class="upd-auto-info">
+                <div class="upd-auto-icon"><i data-lucide="clock"></i></div>
+                <div class="upd-auto-text">
+                    <h2>Автообновления пакетов</h2>
+                    <p class="upd-auto-meta" id="auto-updates-meta">Загрузка...</p>
+                </div>
             </div>
             <div class="upd-auto-controls">
-                <label class="upd-check">
-                    <input type="checkbox" id="auto-updates-enabled"> Включено
+                <label class="upd-switch">
+                    <input type="checkbox" id="auto-updates-enabled">
+                    <span class="upd-switch-ui"></span>
+                    <span>Включено</span>
                 </label>
-                <label class="upd-check">
+                <label class="upd-field">
                     Время <input type="time" id="auto-updates-time" value="04:00" title="Время ежедневного запуска">
                 </label>
                 <label class="upd-check">
                     <input type="checkbox" id="auto-updates-security-only"> Только security
                 </label>
+                <button class="primary" type="button" id="auto-updates-save">
+                    <i data-lucide="save"></i> Сохранить
+                </button>
             </div>
-            <button class="primary" type="button" id="auto-updates-save">
-                <i data-lucide="save"></i> Сохранить
-            </button>
         </div>
-        <p class="upd-auto-meta" id="auto-updates-meta">Загрузка...</p>
     </div>
 
     <div class="card">

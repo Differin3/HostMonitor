@@ -125,7 +125,8 @@ async function loadAutoUpdates() {
         if (securityBox) securityBox.checked = securityOnly;
         if (timeInput) timeInput.value = time;
         if (meta) {
-            meta.textContent = `${enabled ? 'Включено' : 'Выключено'} · ежедневно в ${time} (${tz})`
+            meta.textContent = (enabled ? `Ежедневно в ${time}` : `Выключено · время ${time}`)
+                + ` (${tz})`
                 + (securityOnly ? ' · только security' : '')
                 + ` · последний запуск: ${last || '—'}`;
         }
