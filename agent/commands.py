@@ -21,6 +21,7 @@ ALLOWED_COMMAND_PREFIXES = frozenset({
     'check-agent-update', 'check-agent-updates',
     'update-agent', 'upgrade-agent',
     'check-updates',
+    'list-packages',
     'install-updates', 'install-update-batch', 'install-update',
     'sync',
     'docker-logs', 'docker',

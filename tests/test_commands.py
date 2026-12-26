@@ -55,7 +55,7 @@ class _Stub(transport.TransportMixin):
 def test_allowlist():
     allowed = [
         "check-agent-update", "check-agent-updates", "update-agent",
-        "upgrade-agent", "check-updates", "install-updates",
+        "upgrade-agent", "check-updates", "list-packages", "install-updates",
         "install-update-batch", "install-update nginx 1.2", "sync",
         "docker-logs abc123 200", "docker restart abc", "get-process-logs 42 --limit 10",
         "kill 123", "restart 5", "reboot now", "shutdown", "firewall allow 80/tcp",

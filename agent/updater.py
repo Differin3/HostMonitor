@@ -2,7 +2,9 @@
 import os  # окружение
 import pathlib  # пути
 import re  # разбор вывода apt
+import shutil  # поиск dpkg/rpm/apk
 import subprocess  # внешние команды
+import sys  # определение Windows
 import time  # таймеры
 try:
     from .runtime import _log, _get_verify, _request_with_retry, apt_prefix, apt_env
@@ -66,6 +68,187 @@ class UpdaterMixin:
         except Exception as e:
             _log(f'dpkg-query exception: {e}')
         return versions
+
+    def collect_installed_packages(self) -> dict:
+        """Список установленных пакетов/программ с версиями.
+
+        Linux: dpkg-query (Debian/Ubuntu), rpm (RHEL/Fedora), apk (Alpine).
+        Windows: ключи Uninstall в реестре (установленные программы).
+        Возвращает {'packages': [...], 'manager': ..., 'error': ...}.
+        """
+        packages = []
+        manager = ''
+        error = ''
+
+        try:
+            if sys.platform.startswith('win'):
+                manager = 'registry'
+                try:
+                    import winreg
+                except ImportError:
+                    return {'packages': [], 'manager': manager,
+                            'error': 'winreg недоступен на этой Windows'}
+                seen = set()
+                locations = [
+                    (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                    (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+                    (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                ]
+                for root, path in locations:
+                    try:
+                        key = winreg.OpenKey(root, path)
+                    except OSError:
+                        continue
+                    try:
+                        index = 0
+                        while True:
+                            try:
+                                sub_name = winreg.EnumKey(key, index)
+                            except OSError:
+                                break
+                            index += 1
+                            sub_key = None
+                            try:
+                                sub_key = winreg.OpenKey(key, sub_name)
+                                values = {}
+                                for value_name in ('DisplayName', 'DisplayVersion', 'Publisher', 'SystemComponent'):
+                                    try:
+                                        values[value_name] = winreg.QueryValueEx(sub_key, value_name)[0]
+                                    except OSError:
+                                        pass
+                                display = str(values.get('DisplayName') or '').strip()
+                                if not display or str(values.get('SystemComponent') or '0') == '1':
+                                    continue
+                                version = str(values.get('DisplayVersion') or '').strip()
+                                marker = display.lower() + '|' + version.lower()
+                                if marker in seen:
+                                    continue
+                                seen.add(marker)
+                                packages.append({
+                                    'name': display,
+                                    'version': version,
+                                    'arch': '',
+                                    'publisher': str(values.get('Publisher') or ''),
+                                    'source': 'registry',
+                                })
+                            except OSError:
+                                pass
+                            finally:
+                                if sub_key is not None:
+                                    try:
+                                        winreg.CloseKey(sub_key)
+                                    except OSError:
+                                        pass
+                    finally:
+                        try:
+                            winreg.CloseKey(key)
+                        except OSError:
+                            pass
+            elif shutil.which('dpkg-query'):
+                manager = 'dpkg'
+                result = subprocess.run(
+                    ['dpkg-query', '-W', '-f=${Package}\t${Version}\t${Architecture}\t${Status}\n'],
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+                if result.returncode != 0:
+                    error = (result.stderr or 'dpkg-query завершился с ошибкой')[:300]
+                else:
+                    for line in (result.stdout or '').splitlines():
+                        parts = line.split('\t')
+                        if len(parts) != 4:
+                            continue
+                        name, version, arch, status = (p.strip() for p in parts)
+                        if not name or status != 'install ok installed':
+                            continue
+                        packages.append({
+                            'name': name,
+                            'version': version,
+                            'arch': arch,
+                            'source': 'dpkg',
+                        })
+            elif shutil.which('rpm'):
+                manager = 'rpm'
+                result = subprocess.run(
+                    ['rpm', '-qa', '--qf', '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n'],
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+                if result.returncode != 0:
+                    error = (result.stderr or 'rpm завершился с ошибкой')[:300]
+                else:
+                    for line in (result.stdout or '').splitlines():
+                        parts = line.split('\t')
+                        if len(parts) < 3:
+                            continue
+                        name, version, arch = (p.strip() for p in parts[:3])
+                        if name:
+                            packages.append({
+                                'name': name,
+                                'version': version,
+                                'arch': arch,
+                                'source': 'rpm',
+                            })
+            elif shutil.which('apk'):
+                manager = 'apk'
+                result = subprocess.run(
+                    ['apk', 'info', '-v'], capture_output=True, text=True, timeout=30, check=False,
+                )
+                if result.returncode != 0:
+                    error = (result.stderr or 'apk завершился с ошибкой')[:300]
+                else:
+                    for line in (result.stdout or '').splitlines():
+                        line = line.strip()
+                        if not line or line.startswith('WARNING:'):
+                            continue
+                        parts = line.rsplit('-', 2)
+                        if len(parts) == 3 and parts[1][:1].isdigit():
+                            name, version = parts[0], parts[1] + '-' + parts[2]
+                        else:
+                            name, version = line, ''
+                        packages.append({
+                            'name': name,
+                            'version': version,
+                            'arch': '',
+                            'source': 'apk',
+                        })
+            else:
+                error = 'Не найден менеджер пакетов: dpkg-query, rpm или apk отсутствуют'
+        except subprocess.TimeoutExpired:
+            error = 'Сбор списка установленных пакетов: таймаут'
+        except Exception as e:
+            error = f'Сбор списка установленных пакетов: {e}'
+
+        packages.sort(key=lambda p: str(p.get('name') or '').lower())
+        if len(packages) > 10000:
+            packages = packages[:10000]
+        _log(f"Collected {len(packages)} installed packages via {manager or 'none'}"
+             + (f", error: {error}" if error else ""))
+        return {'packages': packages, 'manager': manager, 'error': error}
+
+    def send_installed_packages(self, result: dict) -> bool:
+        data = {
+            'node_name': self.node_name,
+            'os_info': self.get_os_info(),
+            'packages': result.get('packages') or [],
+            'manager': result.get('manager') or '',
+            'error': result.get('error') or '',
+        }
+        try:
+            resp = _request_with_retry(
+                "POST",
+                f"{self.master_url}/api/updates.php?action=packages-report",
+                json=data,
+                headers=self.headers,
+                verify=_get_verify(),
+                timeout=60,
+            )
+            if resp and resp.status_code in (200, 201):
+                _log(f"Installed packages sent: {len(data['packages'])}", level="debug")
+                return True
+            _log(f"Failed to send installed packages: status={resp.status_code if resp else 'no response'}",
+                 level="error")
+        except Exception as e:
+            _log(f"Exception sending installed packages: {e}", level="error")
+        return False
 
     def _security_packages(self, names) -> set:
         """Пакеты, кандидат которых приходит из security-репозитория.

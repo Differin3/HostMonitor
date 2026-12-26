@@ -169,6 +169,53 @@ render_layout_start('Обновления системы', 'updates');
     <div class="card" style="margin-top: 24px;">
         <div class="card-header">
             <div class="card-title">
+                <i data-lucide="package"></i>
+                <span>Установленные пакеты и версии</span>
+            </div>
+            <div class="card-actions">
+                <select id="packages-node-filter" class="compact-select" style="margin-right: 8px;">
+                    <option value="">Выберите ноду</option>
+                </select>
+                <button class="primary" type="button" id="packages-request-btn" onclick="requestPackages()">
+                    <i data-lucide="send"></i> Запросить с ноды
+                </button>
+                <button class="btn-outline" type="button" onclick="loadPackages()">
+                    <i data-lucide="refresh-cw"></i> Обновить
+                </button>
+                <button class="btn-outline" type="button" id="packages-export-btn" onclick="exportPackagesCsv()" disabled>
+                    <i data-lucide="download"></i> CSV
+                </button>
+            </div>
+        </div>
+        <p class="stat-subtitle" id="packages-meta" style="margin: 0 16px 12px;">
+            Выберите ноду и запросите список установленных пакетов.
+        </p>
+        <div class="compact-search" style="margin: 0 16px 12px;">
+            <input type="text" id="packages-search" placeholder="Поиск по имени пакета или версии...">
+        </div>
+        <div id="packages-warning" class="updates-warnings" hidden></div>
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Пакет</th>
+                        <th>Версия</th>
+                        <th>Архитектура</th>
+                        <th>Источник</th>
+                    </tr>
+                </thead>
+                <tbody id="packages-tbody">
+                    <tr>
+                        <td colspan="4" class="text-center">Выберите ноду</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top: 24px;">
+        <div class="card-header">
+            <div class="card-title">
                 <i data-lucide="history"></i>
                 <span>История обновлений</span>
             </div>

@@ -379,6 +379,19 @@ class TransportMixin:
                 # приняла это за «обновлений нет» и не стёрла свои данные.
                 self.send_updates(updates, os_info, getattr(self, 'last_updates_error', ''))
                 return True
+            elif command.startswith('list-packages'):
+                # Список установленных пакетов/программ и версий по запросу панели.
+                _log('=== LIST-PACKAGES START ===')
+                result = self.collect_installed_packages()
+                sent = self.send_installed_packages(result)
+                if not sent:
+                    self._command_error = 'Не удалось отправить список пакетов на панель'
+                    return False
+                if result.get('error'):
+                    self._command_error = str(result.get('error'))
+                    return False
+                _log(f"=== LIST-PACKAGES END: {len(result.get('packages') or [])} ===")
+                return True
             elif command.startswith('install-updates') or command.startswith('install-update-batch'):
                 # Пакетная установка: список пакетов с панели (pending-install)
                 _log('=== INSTALL-UPDATES (batch) START ===')

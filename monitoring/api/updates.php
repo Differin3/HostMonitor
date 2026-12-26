@@ -88,6 +88,84 @@ function updates_save_status(PDO $pdo, int $nodeId, ?string $error, int $count, 
 
 updates_ensure_status_table($pdo);
 
+/**
+ * Последний снимок установленных пакетов ноды (JSON, чтобы не держать
+ * тысячи строк в реляционной таблице — список нужен только для просмотра).
+ */
+function updates_ensure_package_table(PDO $pdo): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    try {
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS node_package_snapshots (
+                node_id INT NOT NULL PRIMARY KEY,
+                node_name VARCHAR(255) NULL,
+                collected_at DATETIME NULL,
+                packages_count INT NOT NULL DEFAULT 0,
+                manager VARCHAR(32) NULL,
+                os_name VARCHAR(128) NULL,
+                os_version VARCHAR(255) NULL,
+                packages_json LONGTEXT NULL,
+                last_error VARCHAR(500) NULL,
+                FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        );
+    } catch (Throwable $e) {
+        // Нет прав на DDL — таблица должна прийти миграцией.
+    }
+    $done = true;
+}
+
+updates_ensure_package_table($pdo);
+
+function updates_package_payload(PDO $pdo, int $nodeId): array
+{
+    $nodeName = null;
+    try {
+        $ns = $pdo->prepare("SELECT name FROM nodes WHERE id = ?");
+        $ns->execute([$nodeId]);
+        $nodeName = $ns->fetchColumn();
+        if ($nodeName === false || $nodeName === null) {
+            $nodeName = null;
+        }
+    } catch (Throwable $e) {
+        $nodeName = null;
+    }
+    if ($nodeName === null) {
+        return ['success' => false, 'error' => 'Node not found', 'packages' => []];
+    }
+    $row = null;
+    try {
+        $st = $pdo->prepare("SELECT * FROM node_package_snapshots WHERE node_id = ?");
+        $st->execute([$nodeId]);
+        $row = $st->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Throwable $e) {
+        $row = null;
+    }
+    $packages = [];
+    if ($row && !empty($row['packages_json'])) {
+        $decoded = json_decode((string)$row['packages_json'], true);
+        if (is_array($decoded)) {
+            $packages = $decoded;
+        }
+    }
+    return [
+        'success' => true,
+        'node_id' => $nodeId,
+        'node_name' => (string)$nodeName,
+        'collected_at' => $row['collected_at'] ?? null,
+        'count' => $row ? (int)($row['packages_count'] ?? count($packages)) : count($packages),
+        'manager' => $row['manager'] ?? '',
+        'os_name' => $row['os_name'] ?? '',
+        'os_version' => $row['os_version'] ?? '',
+        'error' => $row['last_error'] ?? '',
+        'packages' => $packages,
+    ];
+}
+
 /** SQL-фрагмент статуса установки пакета */
 function updates_install_status_sql(): string
 {
@@ -261,7 +339,7 @@ if ($method === 'GET' && ($action === 'pending-install')) {
         exit;
     }
     session_write_close();
-} elseif ($method === 'POST' && ($action === 'report' || $action === 'result' || $action === 'pending-install')) {
+} elseif ($method === 'POST' && ($action === 'report' || $action === 'result' || $action === 'pending-install' || $action === 'packages-report')) {
     // Для action=report и action=result проверяем токен агента
     $auth = require_api_auth($pdo);
     $nodeInfo = $auth['node'];
@@ -334,6 +412,13 @@ try {
                 'history' => $history,
                 'stats' => $stats
             ]);
+        } elseif ($action === 'packages') {
+            $nodeId = (int)($_GET['node_id'] ?? 0);
+            if ($nodeId <= 0) {
+                echo json_encode(['success' => false, 'error' => 'node_id required', 'packages' => []]);
+                exit;
+            }
+            echo json_encode(updates_package_payload($pdo, $nodeId), JSON_UNESCAPED_UNICODE);
         } elseif ($action === 'list') {
             $nodeId = $_GET['node_id'] ?? null;
             echo json_encode(updates_list_payload($pdo, $nodeId), JSON_UNESCAPED_UNICODE);
@@ -355,6 +440,103 @@ try {
             echo json_encode(updates_list_payload($pdo, $nodeId), JSON_UNESCAPED_UNICODE);
             exit;
         }
+
+        if ($action === 'packages-refresh') {
+            $data = json_decode(file_get_contents('php://input'), true) ?: [];
+            $nodeId = (int)($data['node_id'] ?? $_GET['node_id'] ?? 0);
+            if ($nodeId <= 0) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'error' => 'node_id required']);
+                exit;
+            }
+            $stmt = $pdo->prepare("SELECT id, name, last_command, command_status, command_timestamp FROM nodes WHERE id = ?");
+            $stmt->execute([$nodeId]);
+            $node = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$node) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'error' => 'Node not found']);
+                exit;
+            }
+            $cmd = (string)($node['last_command'] ?? '');
+            $st = (string)($node['command_status'] ?? '');
+            $age = $node['command_timestamp'] ? (time() - strtotime($node['command_timestamp'])) : 999999;
+            if (in_array($st, ['pending', 'running'], true) && $cmd !== '' && $cmd !== 'list-packages' && $age < 300) {
+                http_response_code(409);
+                echo json_encode(['success' => false, 'error' => "Нода занята командой: {$cmd}"]);
+                exit;
+            }
+            $pdo->prepare("UPDATE nodes SET last_command = 'list-packages', command_status = 'pending', command_timestamp = NOW() WHERE id = ?")
+                ->execute([$nodeId]);
+            echo json_encode(['success' => true, 'message' => 'Запрос списка пакетов отправлен']);
+            exit;
+        }
+
+        if ($action === 'packages-report') {
+            $data = json_decode(file_get_contents('php://input'), true);
+            if (!$data) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Invalid JSON']);
+                exit;
+            }
+            $nodeId = (int)$nodeInfo['id'];
+            $nodeName = (string)($data['node_name'] ?? $nodeInfo['name']);
+            $packages = $data['packages'] ?? [];
+            if (!is_array($packages)) {
+                $packages = [];
+            }
+            $clean = [];
+            foreach ($packages as $pkg) {
+                if (!is_array($pkg)) {
+                    continue;
+                }
+                $name = trim((string)($pkg['name'] ?? $pkg['package'] ?? ''));
+                if ($name === '') {
+                    continue;
+                }
+                $clean[] = [
+                    'name' => mb_substr($name, 0, 255),
+                    'version' => mb_substr(trim((string)($pkg['version'] ?? '')), 0, 120),
+                    'arch' => mb_substr(trim((string)($pkg['arch'] ?? '')), 0, 64),
+                    'source' => mb_substr(trim((string)($pkg['source'] ?? '')), 0, 32),
+                    'publisher' => mb_substr(trim((string)($pkg['publisher'] ?? '')), 0, 255),
+                ];
+                if (count($clean) >= 10000) {
+                    break;
+                }
+            }
+            $error = trim((string)($data['error'] ?? ''));
+            if (mb_strlen($error) > 500) {
+                $error = mb_substr($error, 0, 500);
+            }
+            $manager = mb_substr(trim((string)($data['manager'] ?? '')), 0, 32);
+            $osInfo = is_array($data['os_info'] ?? null) ? $data['os_info'] : [];
+            $osName = mb_substr(trim((string)($osInfo['os_name'] ?? '')), 0, 128);
+            $osVersion = mb_substr(trim((string)($osInfo['os_version'] ?? '')), 0, 255);
+            $json = json_encode($clean, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            if ($json === false) {
+                $json = '[]';
+            }
+            $pdo->prepare(
+                "INSERT INTO node_package_snapshots
+                    (node_id, node_name, collected_at, packages_count, manager, os_name, os_version, packages_json, last_error)
+                 VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                    node_name = VALUES(node_name),
+                    collected_at = VALUES(collected_at),
+                    packages_count = VALUES(packages_count),
+                    manager = VALUES(manager),
+                    os_name = VALUES(os_name),
+                    os_version = VALUES(os_version),
+                    packages_json = VALUES(packages_json),
+                    last_error = VALUES(last_error)"
+            )->execute([
+                $nodeId, $nodeName, count($clean), $manager, $osName, $osVersion, $json,
+                $error !== '' ? $error : null,
+            ]);
+            echo json_encode(['success' => true, 'count' => count($clean), 'error' => $error]);
+            exit;
+        }
+
         // Обработка отчетов от агентов
         if ($action === 'report') {
             

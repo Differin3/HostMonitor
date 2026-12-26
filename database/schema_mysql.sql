@@ -557,6 +557,19 @@ CREATE TABLE IF NOT EXISTS node_updates (
     INDEX idx_last_check (last_check),
     INDEX idx_install_queued (install_queued)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+-- Последний снимок установленных пакетов/программ ноды
+CREATE TABLE IF NOT EXISTS node_package_snapshots (
+    node_id INT NOT NULL PRIMARY KEY,
+    node_name VARCHAR(255) NULL,
+    collected_at DATETIME NULL,
+    packages_count INT NOT NULL DEFAULT 0,
+    manager VARCHAR(32) NULL,
+    os_name VARCHAR(128) NULL,
+    os_version VARCHAR(255) NULL,
+    packages_json LONGTEXT NULL,
+    last_error VARCHAR(500) NULL,
+    FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 -- UPnP: сетевое оборудование
 CREATE TABLE IF NOT EXISTS upnp_devices (
     id INT AUTO_INCREMENT PRIMARY KEY,

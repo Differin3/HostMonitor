@@ -9,6 +9,9 @@ let isInstalling = false; // Флаг для блокировки повторн
 let isChecking = false; // Флаг для блокировки проверки обновлений
 /** Выбранные пакеты: ключ `${node_id}::${package}` — не сбрасывается при перерисовке */
 let selectedUpdateKeys = new Set();
+let packagesData = [];
+let packagesCollectedAt = '';
+let packagesManager = '';
 
 function updateSelectionKey(update) {
     if (!update) return '';
@@ -954,6 +957,182 @@ function populateHistoryNodeFilter() {
     });
 }
 
+function populatePackagesNodeFilter() {
+    const select = document.getElementById('packages-node-filter');
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = '<option value="">Выберите ноду</option>';
+    allNodes.forEach((node) => {
+        const option = document.createElement('option');
+        option.value = node.id;
+        option.textContent = `${node.name} (${node.status === 'online' ? 'онлайн' : 'офлайн'})`;
+        select.appendChild(option);
+    });
+    if (previous && allNodes.some((n) => String(n.id) === String(previous))) {
+        select.value = previous;
+    } else {
+        const online = allNodes.find((n) => n.status === 'online') || allNodes[0];
+        if (online) select.value = String(online.id);
+    }
+}
+
+function escPackage(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+}
+
+function formatPackageDate(value) {
+    if (!value) return '—';
+    const d = new Date(String(value).replace(' ', 'T'));
+    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('ru-RU');
+}
+
+function renderPackagesWarning(error) {
+    const box = document.getElementById('packages-warning');
+    if (!box) return;
+    if (!error) {
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+    }
+    box.innerHTML = `
+        <div class="updates-warning">
+            <i data-lucide="alert-triangle"></i>
+            <span>Не удалось получить список пакетов: ${escPackage(error)}</span>
+        </div>`;
+    box.hidden = false;
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function renderPackages() {
+    const tbody = document.getElementById('packages-tbody');
+    if (!tbody) return;
+    const nodeId = document.getElementById('packages-node-filter')?.value || '';
+    const query = (document.getElementById('packages-search')?.value || '').toLowerCase().trim();
+    if (!nodeId) {
+        tbody.innerHTML = '<tr><td colspan="4" class="text-center">Выберите ноду</td></tr>';
+        return;
+    }
+    const list = (packagesData || []).filter((pkg) => {
+        if (!query) return true;
+        return `${pkg.name || ''} ${pkg.version || ''} ${pkg.publisher || ''}`.toLowerCase().includes(query);
+    });
+    if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="text-center">${packagesData.length ? 'Ничего не найдено' : 'Нажмите «Запросить с ноды», чтобы получить список установленных пакетов'}</td></tr>`;
+        const exportBtn = document.getElementById('packages-export-btn');
+        if (exportBtn) exportBtn.disabled = !packagesData.length;
+        return;
+    }
+    tbody.innerHTML = list.map((pkg) => `
+        <tr>
+            <td>${escPackage(pkg.name)}</td>
+            <td><code>${escPackage(pkg.version || '—')}</code></td>
+            <td>${escPackage(pkg.arch || '—')}</td>
+            <td>${escPackage(pkg.source || packagesManager || '—')}${pkg.publisher ? ` · ${escPackage(pkg.publisher)}` : ''}</td>
+        </tr>
+    `).join('');
+    const exportBtn = document.getElementById('packages-export-btn');
+    if (exportBtn) exportBtn.disabled = !packagesData.length;
+}
+
+async function loadPackages(silent = false) {
+    const select = document.getElementById('packages-node-filter');
+    const nodeId = select?.value || '';
+    const meta = document.getElementById('packages-meta');
+    const tbody = document.getElementById('packages-tbody');
+    if (!nodeId) {
+        packagesData = [];
+        packagesCollectedAt = '';
+        if (meta) meta.textContent = 'Выберите ноду и запросите список установленных пакетов.';
+        if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center">Выберите ноду</td></tr>';
+        renderPackagesWarning('');
+        renderPackages();
+        return;
+    }
+    try {
+        const result = await fetchJson(`/updates.php?action=packages&node_id=${encodeURIComponent(nodeId)}`);
+        if (!result.success) throw new Error(result.error || 'Ошибка загрузки');
+        packagesData = result.packages || [];
+        packagesCollectedAt = result.collected_at || '';
+        packagesManager = result.manager || '';
+        const metaParts = [
+            `Нода: ${result.node_name || '#' + nodeId}`,
+            `пакетов: ${packagesData.length}`,
+            `источник: ${packagesManager || '—'}`,
+            `собрано: ${formatPackageDate(packagesCollectedAt)}`,
+        ];
+        if (meta) meta.textContent = metaParts.join(' · ');
+        renderPackagesWarning(result.error || '');
+        renderPackages();
+    } catch (e) {
+        if (!silent) showToast(e.message || 'Ошибка загрузки пакетов', 'error');
+    }
+}
+
+async function requestPackages() {
+    const select = document.getElementById('packages-node-filter');
+    const nodeId = select?.value || '';
+    if (!nodeId) {
+        showToast('Выберите ноду для запроса пакетов', 'warning');
+        return;
+    }
+    const btn = document.getElementById('packages-request-btn');
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
+    const before = packagesCollectedAt;
+    try {
+        const result = await fetchJson('/updates.php?action=packages-refresh', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ node_id: Number(nodeId) }),
+        });
+        showToast(result.message || 'Запрос списка пакетов отправлен', 'success');
+        await loadPackages(true);
+        let received = false;
+        for (let i = 0; i < 20; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            if (String(document.getElementById('packages-node-filter')?.value) !== String(nodeId)) return;
+            await loadPackages(true);
+            if (packagesCollectedAt && packagesCollectedAt !== before) {
+                received = true;
+                break;
+            }
+        }
+        if (received) {
+            showToast(`Получено пакетов: ${packagesData.length}`, 'success');
+        } else {
+            showToast('Нода ещё не ответила. Проверьте, что агент онлайн и обновлён.', 'warning');
+        }
+    } catch (e) {
+        showToast(e.message || 'Ошибка запроса пакетов', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function exportPackagesCsv() {
+    if (!packagesData.length) return;
+    const query = (document.getElementById('packages-search')?.value || '').toLowerCase().trim();
+    const list = packagesData.filter((pkg) => {
+        if (!query) return true;
+        return `${pkg.name || ''} ${pkg.version || ''} ${pkg.publisher || ''}`.toLowerCase().includes(query);
+    });
+    const rows = [['Пакет', 'Версия', 'Архитектура', 'Источник', 'Издатель']];
+    list.forEach((pkg) => rows.push([pkg.name || '', pkg.version || '', pkg.arch || '', pkg.source || '', pkg.publisher || '']));
+    const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const nodeName = document.getElementById('packages-node-filter')?.selectedOptions?.[0]?.textContent || 'node';
+    a.download = `packages-${nodeName.replace(/[^\w.-]+/g, '_')}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
 window.checkUpdates = checkUpdates;
 window.installUpdates = installUpdates;
 window.installSingleUpdate = installSingleUpdate;
@@ -963,6 +1142,9 @@ window.checkAgentUpdates = checkAgentUpdates;
 window.applyAgentUpdates = applyAgentUpdates;
 window.applyAgentUpdateOne = applyAgentUpdateOne;
 window.loadAgentUpdates = loadAgentUpdates;
+window.loadPackages = loadPackages;
+window.requestPackages = requestPackages;
+window.exportPackagesCsv = exportPackagesCsv;
 
 let agentPollTimer = null;
 let agentPollTicks = 0;
@@ -1452,10 +1634,19 @@ document.addEventListener('DOMContentLoaded', () => {
     // Фильтры истории
     document.getElementById('history-node-filter')?.addEventListener('change', loadHistory);
     document.getElementById('history-status-filter')?.addEventListener('change', loadHistory);
-    
+
+    // Установленные пакеты
+    document.getElementById('packages-node-filter')?.addEventListener('change', () => {
+        packagesCollectedAt = '';
+        loadPackages();
+    });
+    document.getElementById('packages-search')?.addEventListener('input', renderPackages);
+
     loadNodes().then(() => {
         populateHistoryNodeFilter();
         loadHistory();
+        populatePackagesNodeFilter();
+        loadPackages();
     });
     loadAgentUpdates();
     checkUpdates(true); // Автоматически загружаем обновления при открытии страницы (silent)
