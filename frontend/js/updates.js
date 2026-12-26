@@ -126,8 +126,8 @@ async function loadAutoUpdates() {
         if (timeInput) timeInput.value = time;
         if (meta) {
             meta.textContent = `${enabled ? 'Включено' : 'Выключено'} · ежедневно в ${time} (${tz})`
-                + ` · только security: ${securityOnly ? 'да' : 'нет'}`
-                + ` · последний запуск: ${last || 'ещё не было'}`;
+                + (securityOnly ? ' · только security' : '')
+                + ` · последний запуск: ${last || '—'}`;
         }
     } catch (e) {
         if (meta) meta.textContent = 'Не удалось загрузить настройки автообновлений';

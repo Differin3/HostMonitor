@@ -144,12 +144,31 @@ render_layout_start('Обновления системы', 'updates');
     overflow: visible;
     text-overflow: clip;
 }
-.updates-page .upd-auto-grid {
+.updates-page .upd-auto-card {
+    width: fit-content;
+    max-width: 780px;
+    align-self: flex-start;
+    padding: 14px 18px;
+}
+.updates-page .upd-auto-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px 18px;
-    padding: 0 20px 12px;
+    gap: 10px 16px;
+}
+.updates-page .upd-auto-row .upd-heading { padding-top: 0; }
+.updates-page .upd-auto-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+}
+.updates-page .upd-auto-meta {
+    margin: 10px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: normal;
 }
 .updates-page .upd-check {
     display: inline-flex;
@@ -275,8 +294,8 @@ render_layout_start('Обновления системы', 'updates');
     .updates-page { gap: 14px; }
     .updates-page .upd-head { padding: 14px 14px 8px; }
     .updates-page .upd-head-actions { width: 100%; justify-content: flex-start; }
+    .updates-page .upd-auto-card { width: 100%; max-width: none; padding: 14px; }
     .updates-page .upd-sub,
-    .updates-page .upd-auto-grid,
     .updates-page .upd-toolbar { padding-left: 14px; padding-right: 14px; }
     .updates-page .upd-toolbar select,
     .updates-page .upd-check input[type="time"] { flex: 1 1 140px; max-width: none; }
@@ -313,30 +332,28 @@ render_layout_start('Обновления системы', 'updates');
         </div>
     </div>
 
-    <div class="card">
-        <div class="upd-head">
+    <div class="card upd-auto-card">
+        <div class="upd-auto-row">
             <div class="upd-heading">
                 <i data-lucide="clock"></i>
                 <h2>Автообновления пакетов</h2>
             </div>
-            <div class="upd-head-actions">
-                <button class="primary" type="button" id="auto-updates-save">
-                    <i data-lucide="save"></i> Сохранить
-                </button>
+            <div class="upd-auto-controls">
+                <label class="upd-check">
+                    <input type="checkbox" id="auto-updates-enabled"> Включено
+                </label>
+                <label class="upd-check">
+                    Время <input type="time" id="auto-updates-time" value="04:00" title="Время ежедневного запуска">
+                </label>
+                <label class="upd-check">
+                    <input type="checkbox" id="auto-updates-security-only"> Только security
+                </label>
             </div>
+            <button class="primary" type="button" id="auto-updates-save">
+                <i data-lucide="save"></i> Сохранить
+            </button>
         </div>
-        <div class="upd-auto-grid">
-            <label class="upd-check">
-                <input type="checkbox" id="auto-updates-enabled"> Включено
-            </label>
-            <label class="upd-check">
-                Время <input type="time" id="auto-updates-time" value="04:00" title="Время ежедневного запуска">
-            </label>
-            <label class="upd-check">
-                <input type="checkbox" id="auto-updates-security-only"> Только security
-            </label>
-        </div>
-        <p class="upd-sub" id="auto-updates-meta">Загрузка...</p>
+        <p class="upd-auto-meta" id="auto-updates-meta">Загрузка...</p>
     </div>
 
     <div class="card">
