@@ -449,12 +449,17 @@ try {
                 echo json_encode(['success' => false, 'error' => 'node_id required']);
                 exit;
             }
-            $stmt = $pdo->prepare("SELECT id, name, last_command, command_status, command_timestamp FROM nodes WHERE id = ?");
+            $stmt = $pdo->prepare("SELECT id, name, status, last_command, command_status, command_timestamp FROM nodes WHERE id = ?");
             $stmt->execute([$nodeId]);
             $node = $stmt->fetch(PDO::FETCH_ASSOC);
             if (!$node) {
                 http_response_code(404);
                 echo json_encode(['success' => false, 'error' => 'Node not found']);
+                exit;
+            }
+            if ((string)($node['status'] ?? '') !== 'online') {
+                http_response_code(409);
+                echo json_encode(['success' => false, 'error' => 'Нода офлайн — запросить список пакетов нельзя']);
                 exit;
             }
             $cmd = (string)($node['last_command'] ?? '');

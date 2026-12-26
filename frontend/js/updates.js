@@ -12,6 +12,7 @@ let selectedUpdateKeys = new Set();
 let packagesData = [];
 let packagesCollectedAt = '';
 let packagesManager = '';
+let packagesBusy = false;
 
 function updateSelectionKey(update) {
     if (!update) return '';
@@ -106,6 +107,9 @@ async function loadNodes() {
         const result = await fetchJson('/nodes.php');
         allNodes = result.nodes || [];
         populateNodeFilter();
+        if (typeof populateHistoryNodeFilter === 'function') populateHistoryNodeFilter();
+        if (typeof populatePackagesNodeFilter === 'function') populatePackagesNodeFilter();
+        if (typeof updatePackagesNodeState === 'function') updatePackagesNodeState();
         return Promise.resolve();
     } catch (error) {
         console.error('Error loading nodes:', error);
@@ -988,6 +992,23 @@ function formatPackageDate(value) {
     return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('ru-RU');
 }
 
+function nodeIsOnline(nodeId) {
+    if (!nodeId) return false;
+    const node = allNodes.find((n) => String(n.id) === String(nodeId));
+    return !!node && node.status === 'online';
+}
+
+function updatePackagesNodeState() {
+    const select = document.getElementById('packages-node-filter');
+    const nodeId = select?.value || '';
+    const btn = document.getElementById('packages-request-btn');
+    if (!btn) return;
+    btn.disabled = packagesBusy || !nodeId || !nodeIsOnline(nodeId);
+    btn.title = (!nodeId || nodeIsOnline(nodeId) || packagesBusy)
+        ? ''
+        : 'Нода офлайн — запросить список нельзя';
+}
+
 function renderPackagesWarning(error) {
     const box = document.getElementById('packages-warning');
     if (!box) return;
@@ -1047,6 +1068,7 @@ async function loadPackages(silent = false) {
         if (meta) meta.textContent = 'Выберите ноду и запросите список установленных пакетов.';
         if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center">Выберите ноду</td></tr>';
         renderPackagesWarning('');
+        updatePackagesNodeState();
         renderPackages();
         return;
     }
@@ -1056,14 +1078,18 @@ async function loadPackages(silent = false) {
         packagesData = result.packages || [];
         packagesCollectedAt = result.collected_at || '';
         packagesManager = result.manager || '';
+        const node = allNodes.find((n) => String(n.id) === String(nodeId));
+        const online = !!node && node.status === 'online';
         const metaParts = [
             `Нода: ${result.node_name || '#' + nodeId}`,
+            online ? 'онлайн' : 'офлайн',
             `пакетов: ${packagesData.length}`,
             `источник: ${packagesManager || '—'}`,
             `собрано: ${formatPackageDate(packagesCollectedAt)}`,
         ];
         if (meta) meta.textContent = metaParts.join(' · ');
         renderPackagesWarning(result.error || '');
+        updatePackagesNodeState();
         renderPackages();
     } catch (e) {
         if (!silent) showToast(e.message || 'Ошибка загрузки пакетов', 'error');
@@ -1077,9 +1103,15 @@ async function requestPackages() {
         showToast('Выберите ноду для запроса пакетов', 'warning');
         return;
     }
+    if (!nodeIsOnline(nodeId)) {
+        showToast('Нода офлайн — запросить список пакетов сейчас нельзя', 'warning');
+        updatePackagesNodeState();
+        return;
+    }
     const btn = document.getElementById('packages-request-btn');
-    if (btn?.disabled) return;
-    if (btn) btn.disabled = true;
+    if (btn?.disabled || packagesBusy) return;
+    packagesBusy = true;
+    updatePackagesNodeState();
     const before = packagesCollectedAt;
     try {
         const result = await fetchJson('/updates.php?action=packages-refresh', {
@@ -1107,7 +1139,8 @@ async function requestPackages() {
     } catch (e) {
         showToast(e.message || 'Ошибка запроса пакетов', 'error');
     } finally {
-        if (btn) btn.disabled = false;
+        packagesBusy = false;
+        updatePackagesNodeState();
     }
 }
 
@@ -1650,5 +1683,17 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     loadAgentUpdates();
     checkUpdates(true); // Автоматически загружаем обновления при открытии страницы (silent)
+    // Статусы нод меняются — обновляем их, чтобы в списках не висело «онлайн»
+    // для уже упавшей ноды, и подтягиваем актуальный снимок пакетов.
+    setInterval(async () => {
+        try {
+            await loadNodes();
+            if (document.getElementById('packages-node-filter')?.value) {
+                await loadPackages(true);
+            }
+        } catch (e) {
+            // тихо: следующий тик попробует снова
+        }
+    }, 30000);
 });
 
